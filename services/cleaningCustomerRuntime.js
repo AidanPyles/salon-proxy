@@ -1,0 +1,82 @@
+// No SDKs, configuration reads or side effects at construction. The normal server
+// explicitly mounts this CLOSED. Ports must be bound/reviewed before activation.
+const {createPricingRepository,createPricingService,hash,fail}=require('./cleaningPricing');
+const {createChatRepository,createMockChatAdapter}=require('../messaging/retellChatMockAdapter');
+const {createRepository}=require('../messaging/controlledMessaging');
+const {createPricingSessionAuthorizer,createCleaningQuoteTools}=require('./cleaningQuoteTools');
+const {createCustomerApprovalEvidence,createApprovalEvidenceRepository,renderPresentation}=require('./cleaningApprovalEvidence');
+const {createCleaningOperations}=require('./cleaningOperations');
+const {responsePlan}=require('./cleaningResponsePlan');
+const {appointmentLabel,durationLabel,moneyLabel}=require('./cleaningCustomerCopy');
+const {formatAddress}=require('./cleaningAddress');
+function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,recordDiagnostic=()=>{}}){
+ const repository=createPricingRepository(supabase),chat=createChatRepository(supabase),operations=createCleaningOperations(supabase);
+ const pricing=createPricingService({repository,allowSynthetic,quoteContext:async(salonId,{conversationId,input})=>({coverageVerified:typeof serviceArea==='function'&&await serviceArea({salonId,conversationId},input.serviceAddress)===true,completedVisits:(await operations.action({salonId,conversationId},'visit_count')).completed_visits})}),authorize=createPricingSessionAuthorizer(chat);
+ const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository});
+ const gate=()=>{if(!enabled)throw fail('CLEANING_TOOLS_DISABLED',503);};
+ const ctx=s=>operations.context(s);
+ const parseChanges=require('./cleaningCustomerAnswers').parseCustomerAnswers;
+ const evidence={...approval,
+  async quoteRequestId(s){const context=await ctx(s);return context.turn_id;},
+  async scopeChanges(s,changes){const c=await ctx(s),parsed=parseChanges(c.message?.body,c.question);
+   if(!parsed||hash(changes)!==hash(parsed))throw fail('CLEANING_SCOPE_EVIDENCE_REQUIRED',403);return parsed;}
+ };
+ const services=createCleaningQuoteTools({repository,pricing,authorize,leadContext:async s=>{
+  if(typeof leadContext!=='function')throw fail('CLEANING_LEAD_BINDING_REQUIRED',503);return leadContext(s);
+ },evidence,availability,provider,bookingEnabled:enabled&&provider?.mode==='mock',requireAddress:true,serviceArea,operations,jobNotifications,recordDiagnostic});
+ async function collectAddress(s){const c=await ctx(s),changes=parseChanges(c.message?.body,c.question);if(!changes)return;
+  const prior=await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});
+  if(Object.entries(changes).some(([k,v])=>hash(prior.input[k]??null)!==hash(v)))await repository.action(s.salonId,'scope',{conversation_id:s.conversationId,expected_revision:prior.revision,input:require('./cleaningCustomerAnswers').mergeScopeInput(prior.input,changes)});
+ }
+ return {operations,async execute(name,input){gate();const s=await authorize(input);await ctx(s);
+  // Resolve the actual customer message, not an LLM assertion or transcript.
+  if(name==='get_lead_context'){
+   await services.execute(name,input);
+   // The durable RPC interprets only this authorized turn's actual inbound text.
+   await operations.action(s,'begin_visit',{generation:s.generation});
+   try{await collectAddress(s);}catch(error){
+    if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
+    const context=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'REVIEW_REQUIRED',operation:context.turn_id});
+    const result={status:'owner_review',review_id:review.id,reason:'existing_booking_change',missing_fields:[],clarification_question:'Your current booking is unchanged. Our team has your change request.'};
+    await operations.savePlan(s,{body:result.clarification_question});return result;
+   }
+  }
+  let result;try{
+   if(name==='book_cleaning'){
+    // Reuse the same durable mutation lease/tool receipt as the phone launcher.
+    // Per-call closure carries only the already-authenticated input; no new chat
+    // is created, and takeover/STOP serialize with externally accepted work.
+    const guard=createMockChatAdapter({enabled:true,repository:chat,controlRepository:createRepository(supabase),transport:{mode:'mock'},recordDiagnostic,
+     booking:{mode:'mock',authorize:async()=>{await evidence.bookingOperation(s,input.approval_id);return {allowed:true};},book:async()=>services.execute(name,input)}});
+    result=await guard.book(input);
+   }else result=await services.execute(name,input);
+  }catch(error){
+   if(error.code!=='GOOGLE_RECONNECT_REQUIRED')throw error;
+   result={status:'owner_review',reason:'google_reconnect_required',clarification_question:'I can\'t check the calendar right now. Our team needs to help; your appointment isn\'t confirmed yet.'};
+  }
+  if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
+  const context=await ctx(s);
+  let prior=await operations.getPlan(s,context.turn_id)||{};
+  if(name==='record_cleaning_approval'&&result.status==='not_verified'){
+   const p=await createApprovalEvidenceRepository(supabase).action(s,'read',{quote_id:input.quote_id});prior={slotIds:p.presentation.slots.map(v=>v.id)};
+  }
+  let plan=responsePlan(name,result,input,prior);
+  if(result.status==='confirmed'&&result.appointment_id){const q=await repository.action(s.salonId,'quote',{conversation_id:s.conversationId,quote_id:input.quote_id}),slot=await repository.action(s.salonId,'slot',{conversation_id:s.conversationId,quote_id:q.id,slot_id:input.slot_id});
+   plan={body:`${q.terms.test_only?'TEST ONLY. ':''}Your cleaning is booked for ${appointmentLabel(slot.start_at)} at ${formatAddress(q.terms.inputs.serviceAddress)}. ${moneyLabel(q.terms.amount_cents)}${q.terms.flat_rate?' for the agreed scope':` for ${durationLabel(q.terms.required_duration_minutes)}`}. We look forward to helping!`};
+  }
+  if(Object.keys(plan).length){const state=await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});await operations.savePlan(s,{...plan,scope_revision:state.revision});}
+  return result;
+ },async finalizeReply({salonId,conversationId,sessionId,turnId}){gate();
+  const current=await chat.action(salonId,conversationId,'mapping');
+  // Read the session generation server-side; never accept it from a tool body.
+  const {data,error}=await supabase.rpc('cleaning_launch_generation',{p_salon:salonId,p_conversation:conversationId,p_session:sessionId});
+  if(error||!Number.isSafeInteger(data))throw fail('CLEANING_SESSION_REQUIRED',403);
+  const s={salonId,conversationId,generation:data,...current},plan=await operations.getPlan(s,turnId);
+  if(!plan)throw fail('CLEANING_RESPONSE_REQUIRED',409);
+  if(plan.kind)return approval.present(s,{...plan,operationId:turnId});
+  if(typeof plan.body!=='string'||!plan.body.trim()||plan.body.length>1600)throw fail('CLEANING_RESPONSE_REQUIRED',409);
+  return chat.action(salonId,conversationId,'turn_finish',{session_id:sessionId,turn_id:turnId,body:plan.body});
+ },booking:{mode:'mock',readState:async()=>({status:'pending'}),authorize:async()=>({allowed:false}),book:async()=>{throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);}},
+ status:{enabled,productionBooking:false,customerConsent:'review_required'}};
+}
+module.exports={createCleaningCustomerRuntime};

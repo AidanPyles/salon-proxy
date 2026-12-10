@@ -1,0 +1,19 @@
+// Backend-owned plans are persisted against the current turn before outbox finish.
+// Shared by the customer runtime and the tested phone launcher.
+function responsePlan(name,r,input,prior={},label=x=>x){
+ if(name==='request_owner_review'&&r.review_id)return {body:label('Our team has your request. Your appointment isn\'t confirmed yet.')};
+ if(r.status==='confirmed'&&r.appointment_id)return {body:label('Booking confirmed.')};
+ if(['uncertain','conflict','unavailable','owner_review','pricing_unconfigured','missing_information'].includes(r.status))return {body:label(r.clarification_question||({uncertain:'I couldn\'t confirm whether your booking went through. Please wait while our team checks before trying again.',conflict:'That time was just taken. Would you like to see other times?',unavailable:'I couldn\'t find an available time. Would you like help from our team?',owner_review:'Our team needs to check this before we can continue.',pricing_unconfigured:'Our team needs to help with this quote.'}[r.status]||'I need a little more detail before I can give you a quote.'))};
+ if(name==='get_lead_context'&&r.missing_fields?.length)return {body:label(r.clarification_question)};
+ if(name==='calculate_cleaning_quote'&&r.status==='quoted')return {kind:'quote',quoteId:r.quote_id,slotIds:[]};
+ if(name==='check_cleaning_availability'&&r.status==='available')return {kind:'booking',quoteId:r.quote_id,slotIds:r.slots.map(s=>s.slot_id)};
+ if(r.status==='not_verified'){
+  if(['rejected','changed_details'].includes(r.reason))return {body:label(r.clarification_question)};
+  const slotIds=name==='check_cleaning_availability'?[]:prior.slotIds||[];
+  if(r.reason==='confirmation_required'&&!slotIds.includes(r.selected_slot_id))throw Error('CLEANING_SLOT_REQUIRED');
+  return {kind:name==='check_cleaning_availability'?'quote':'booking',quoteId:input.quote_id,slotIds:r.reason==='confirmation_required'?[r.selected_slot_id]:slotIds,clarification:true,clarificationQuestion:r.clarification_question};
+ }
+ if(name==='record_cleaning_approval'&&r.status==='approved')return {body:label('Thanks! I\'m checking that time before confirming your booking.')};
+ return prior;
+}
+module.exports={responsePlan};

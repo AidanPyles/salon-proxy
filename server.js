@@ -21,12 +21,13 @@ app.use(
   })
 );
 
-app.use(express.json());
+app.use(express.json({verify:(req,_res,body)=>{if(req.url?.startsWith('/cleaning-tools/'))req.rawBody=body.toString('utf8');}}));
 app.use(express.urlencoded({ extended: false }));
 
 const twilioClient = twilio(
   process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN
+  process.env.TWILIO_AUTH_TOKEN,
+  { autoRetry: false }
 );
 
 const supabase = createClient(
@@ -36,6 +37,58 @@ const supabase = createClient(
 
 const PUBLIC_BASE_URL =
   process.env.PUBLIC_BASE_URL || "https://salon-proxy.onrender.com";
+
+// ClearSunday controlled messaging is opt-in per salon; no dispatcher is started.
+const { createRepository, createSecurity, createControlledRouter } = require("./messaging/controlledMessaging");
+const controlledSalonIds = (process.env.INBOX_CONTROLLED_SALON_IDS || "")
+  .split(",").map(value => value.trim()).filter(Boolean);
+const controlledSalonSet = new Set(controlledSalonIds);
+const {createPricingRepository,createPricingService}=require('./services/cleaningPricing');
+const {createCleaningPricingRouter}=require('./routes/cleaningPricing');
+const cleaningPricing=createPricingService({repository:createPricingRepository(supabase),allowProductionActivation:process.env.CLEANING_PRICING_ACTIVATION_ENABLED==='true'});
+app.use(createCleaningPricingRouter({supabase,service:cleaningPricing,databaseProjectRef:new URL(process.env.SUPABASE_URL).hostname.split('.')[0],enabledSalonIds:(process.env.CLEANING_SETTINGS_SALON_IDS||'').split(',').filter(Boolean)}));
+// No setting or environment flag can expose an unbound/sans-auth booking tool.
+// A separately reviewed signed session/evidence/provider binding is required.
+const staffRepository=require('./services/cleaningJobNotifications').createStaffRepository(supabase);
+const staffNotifications=require('./services/cleaningJobNotifications').createJobNotifications({repository:staffRepository,enabled:false,
+ loadJob:require('./services/cleaningJobNotifications').createJobLoader({repository:staffRepository}),
+ verifyCalendar:async()=>null});
+const cleaningCustomerRuntime=require('./services/cleaningCustomerRuntime').createCleaningCustomerRuntime({supabase,enabled:false,jobNotifications:staffNotifications});
+app.use(require('./routes/cleaningStaffStatus').createStaffStatusRouter({repository:staffRepository,notifications:staffNotifications,enabledSalonIds:[],
+ security:createSecurity({supabase,authToken:process.env.TWILIO_AUTH_TOKEN,accountSid:process.env.TWILIO_ACCOUNT_SID,publicBaseUrl:PUBLIC_BASE_URL})}));
+app.use('/cleaning-tools',require('./routes/cleaningQuoteTools').createCleaningQuoteToolsRouter({enabled:false,tools:cleaningCustomerRuntime,
+ authenticateRetell:require('./messaging/retellToolAuthentication').createRetellToolAuthentication({apiKey:process.env.RETELL_API_KEY})}));
+app.use(require('./routes/cleaningOperations').createCleaningOperationsRouter({supabase,operations:cleaningCustomerRuntime.operations,enabledSalonIds:controlledSalonIds}));
+
+const controlledRepository = createRepository(supabase);
+const { createTwilioAdapter, createRetellTransport, createBookingEvidenceBridge } = require('./messaging/providerAdapters');
+const { createControlledRuntime } = require('./messaging/controlledRuntime');
+const runtimeEnabled = process.env.INBOX_PROVIDER_RUNTIME_ENABLED === 'true';
+const evidenceEnabled = process.env.INBOX_PROVIDER_EVIDENCE_ENABLED === 'true';
+const controlledSms = createTwilioAdapter({client: twilioClient, repository: controlledRepository,
+  recordDiagnostic:event=>console.error(JSON.stringify(event)),
+  publicBaseUrl: process.env.PUBLIC_BASE_URL, enabled: runtimeEnabled, lookupEnabled:evidenceEnabled,
+  allowedRecipients: (process.env.INBOX_TEST_RECIPIENTS || '').split(',').filter(Boolean),
+  maxSends: Number(process.env.INBOX_TEST_MAX_SENDS || 0)});
+const controlledRuntime = createControlledRuntime({enabled:runtimeEnabled, repository:controlledRepository,
+  cleaningRuntime:cleaningCustomerRuntime,cleaningSalonIds:[], // No customer activation/mapping approved.
+  recordDiagnostic:event=>console.error(JSON.stringify(event)),
+  supabase, salonIds:controlledSalonIds, sms:controlledSms,
+  transport:createRetellTransport({apiKey:process.env.RETELL_API_KEY,enabled:runtimeEnabled,maxRequests:Number(process.env.INBOX_TEST_MAX_RETELL_REQUESTS||0)}),
+  // No cleaning pricing/approval/schedule assumptions: mutation remains closed.
+  booking:{mode:'external',readState:async()=>({status:'pending'}),authorize:async()=>({allowed:false}),book:async()=>{throw Error('CLEANING_BOOKING_NOT_CONFIGURED');}},
+  googleEvidence:createBookingEvidenceBridge({url:process.env.INBOX_BOOKING_EVIDENCE_URL,key:process.env.INTERNAL_API_KEY,enabled:evidenceEnabled})});
+app.use(createControlledRouter({
+  repository: controlledRepository, supabase, enabledSalonIds: controlledSalonIds,
+  chatAdapter: controlledRuntime.chatAdapter, reconciler: controlledRuntime.reconciler,
+  security: createSecurity({ supabase, authToken: process.env.TWILIO_AUTH_TOKEN,
+    accountSid: process.env.TWILIO_ACCOUNT_SID, publicBaseUrl: process.env.PUBLIC_BASE_URL }),
+}));
+if(runtimeEnabled){
+  // No startup dispatch and no provider retry. Uncertain work is excluded by DB receipts.
+  const timer=setInterval(()=>{controlledRuntime.tick().catch(()=>{});},5000);timer.unref();
+}
+
 
 const COMPLIANCE_FOOTER = "Reply STOP to opt out.";
 
@@ -371,6 +424,7 @@ async function logAutomatedOutboundMessage({
 }
 
 async function sendAndLogAutomatedMessage({ salon, customerNumber, message }) {
+  if (controlledSalonSet.has(salon.id)) return { sent: false, controlledMessaging: true };
   const finalMessage = buildFinalSmsMessage(message);
 
   const alreadySentRecently = await hasRecentAutomatedOutboundMessage({
@@ -627,7 +681,7 @@ app.post("/admin-mark-client-tested", async (req, res) => {
 });
 
 app.post("/dashboard-send-message", async (req, res) => {
-  console.log("DASHBOARD SEND HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const { salon_id, customer_number, message } = req.body;
 
@@ -740,7 +794,7 @@ app.post("/dashboard-send-message", async (req, res) => {
 });
 
 app.post("/dashboard-start-conversation", async (req, res) => {
-  console.log("DASHBOARD START CONVERSATION HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const { salon_id, customer_number, message } = req.body;
 
@@ -874,7 +928,7 @@ app.post("/dashboard-start-conversation", async (req, res) => {
 });
 
 app.post("/sms-webhook", async (req, res) => {
-  console.log("SMS WEBHOOK HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const from = req.body.From;
   const to = req.body.To;
@@ -1102,7 +1156,7 @@ app.post("/sms-webhook", async (req, res) => {
 });
 
 app.post("/voice-webhook", async (req, res) => {
-  console.log("VOICE WEBHOOK HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const from = req.body.From;
   const to = req.body.To;
@@ -1150,7 +1204,7 @@ app.post("/voice-webhook", async (req, res) => {
 });
 
 app.post("/call-status", async (req, res) => {
-  console.log("CALL STATUS HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const from = req.query.from;
   const to = req.query.to;
@@ -1204,7 +1258,7 @@ app.post("/call-status", async (req, res) => {
 });
 
 app.post("/message-status-webhook", async (req, res) => {
-  console.log("MESSAGE STATUS WEBHOOK HIT:", req.body);
+  // Request bodies are deliberately excluded from operational logs.
 
   const messageSid =
     req.body.MessageSid || req.body.SmsSid || req.body.SmsMessageSid;
