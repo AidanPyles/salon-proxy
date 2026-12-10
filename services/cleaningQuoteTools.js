@@ -9,7 +9,7 @@ function createPricingSessionAuthorizer(chatRepository){return async input=>{
  const c=await chatRepository.action(null,null,'tool_context',{chat_id:input.chat_id,capability_hash:createHash('sha256').update(input.session_key).digest('hex')});
  return {salonId:c.salon_id,conversationId:c.conversation_id,generation:c.generation,tenantId:c.tenantId,locationId:c.locationId};
 };}
-function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evidence,availability,provider,bookingEnabled=false,authorizeControlledCalendarTest,recordDiagnostic=()=>{},requireAddress=false,serviceArea,operations,jobNotifications}){
+function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evidence,availability,provider,bookingEnabled=false,authorizeControlledCalendarTest,authorizeProductionBooking,recordDiagnostic=()=>{},requireAddress=false,serviceArea,operations,jobNotifications}){
  async function scope(input){const s=await authorize(input);if(!s?.salonId||!s.conversationId||!Number.isSafeInteger(s.generation))throw fail('CLEANING_SESSION_REQUIRED',403);return s;}
  const args=(s,extra)=>({conversation_id:s.conversationId,...extra});
  const action=(s,name,p)=>repository.action(s.salonId,name,args(s,p));
@@ -70,7 +70,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
    // callers retain the default production block and the original mock behavior.
    if(!bookingEnabled||!provider)throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);
    if(provider.mode!=='mock'&&!(provider.mode==='controlled_calendar_test'&&q.terms.test_only===true
-     &&typeof authorizeControlledCalendarTest==='function'&&await authorizeControlledCalendarTest(s,q)===true))throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);
+     &&typeof authorizeControlledCalendarTest==='function'&&await authorizeControlledCalendarTest(s,q)===true)&&!(provider.mode==='production_google'&&q.terms.test_only===false&&typeof authorizeProductionBooking==='function'&&await authorizeProductionBooking(s,q)===true))throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);
    const slot=await action(s,'slot',{quote_id:q.id,slot_id:input.slot_id});
    const operation=await evidence.bookingOperation(s,input.approval_id);if(!operation)throw fail('CLEANING_CUSTOMER_EVIDENCE_REQUIRED',403);
    // Existing confirmed receipt returns its saved terms, never today's settings.

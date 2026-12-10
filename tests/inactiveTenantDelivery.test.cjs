@@ -9,7 +9,7 @@ function harness(active){
  const supabase={from(table){const data=table==='salons'?salon:table==='conversations'?{id:'synthetic-conversation'}:{id:'synthetic-message'};
   const q={select(){return q},eq(){return q},insert(v){writes.push({table,v});return q},update(v){writes.push({table,v});return q},single:async()=>({data,error:null}),then(resolve){resolve({data,error:null})}};return q}};
  const twilio=()=>({messages:{create:async input=>{sends.push(input);return {sid:'SM_SYNTHETIC',status:'queued'}}}});
- const context={require(name){if(name==='express')return express;if(name==='twilio')return twilio;if(name==='@supabase/supabase-js')return {createClient:()=>supabase};if(name==='dotenv')return{config(){}};if(name==='cors')return()=>()=>{};if(name.startsWith('./'))return noop;throw Error(name)},process:{env:{SUPABASE_URL:'https://synthetic.supabase.co'}},URL,console:{log(){},error(){}},setInterval(){throw Error('Runtime must remain disabled')},Date,Math,Buffer};
+ const context={require(name){if(name==='express')return express;if(name==='twilio')return twilio;if(name==='@supabase/supabase-js')return {createClient:()=>supabase};if(name==='dotenv')return{config(){}};if(name==='cors')return()=>()=>{};if(name==='./services/cleaningConnections')return {createCleaningConnections:()=>({enabled:false,runtime:{},customerRuntime:{},staffSalonIds:[],toolsEnabled:false})};if(name.startsWith('./'))return noop;throw Error(name)},process:{env:{SUPABASE_URL:'https://synthetic.supabase.co'}},URL,console:{log(){},error(){}},setInterval(){throw Error('Runtime must remain disabled')},Date,Math,Buffer};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../server.js'),'utf8'),context);
  return {routes,sends,writes,context,salon};
 }

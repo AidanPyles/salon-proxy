@@ -1,0 +1,78 @@
+// Permanent composition. Every provider mutation remains independently disabled.
+const express=require('express');
+const {createHash,timingSafeEqual,randomBytes,randomUUID}=require('node:crypto');
+const {createPricingRepository,fail}=require('./cleaningPricing');
+const {createRepository}=require('../messaging/controlledMessaging');
+const {createChatRepository}=require('../messaging/retellChatMockAdapter');
+const {createTwilioAdapter,createRetellTransport}=require('../messaging/providerAdapters');
+const staff=require('./cleaningJobNotifications');
+const {checkBookingSlot}=require('./cleaningBookingRules');
+function auth(key){return(req,res,next)=>{const value=req.get('x-cleaning-connection-key');if(!key||key.length<43||!value||!timingSafeEqual(createHash('sha256').update(key).digest(),createHash('sha256').update(value).digest()))return res.status(401).json({error:'CLEANING_CONNECTION_UNAUTHORIZED'});next();};}
+function createCleaningConnections({supabase,twilioClient,env=process.env,fetcher=fetch,recordDiagnostic=()=>{}}){
+ const salon=env.CLEANING_SALON_ID,key=env.CLEANING_CONNECTION_KEY;
+ const runtimeEnabled=env.INBOX_PROVIDER_RUNTIME_ENABLED==='true'&&env.CLEANING_CUSTOMER_ENABLED==='true';
+ const sendsEnabled=runtimeEnabled&&env.CLEANING_CUSTOMER_SMS_ENABLED==='true';
+ const bookingEnabled=runtimeEnabled&&env.CLEANING_BOOKING_ENABLED==='true';
+ const staffEnabled=env.CLEANING_STAFF_DISPATCH_ENABLED==='true';
+ const action=async(name,payload={})=>{if(!salon)throw fail('CLEANING_BINDING_REQUIRED');const {data,error}=await supabase.rpc('cleaning_connection_action',{p_salon:salon,p_action:name,p_payload:payload});if(error)throw fail(/CLEANING_[A-Z_]+/.exec(error.message||'')?.[0]||'CLEANING_CONNECTION_UNAVAILABLE');return data;};
+ const scope=s=>{if(s.salonId!==salon)throw fail('CLEANING_SCOPE_MISMATCH',403);};
+ const backend=async(name,payload={})=>{const u=new URL('/api/v1/cleaning-connections/'+name,env.CLEANING_BACKEND_ORIGIN);if(u.protocol!=='https:'||!key)throw fail('CLEANING_CONNECTION_REQUIRED');
+  const r=await fetcher(u,{method:'POST',headers:{'Content-Type':'application/json','x-cleaning-connection-key':key},body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)});
+  const result=await r.json();if(!r.ok)throw fail(/^(CLEANING|GOOGLE)_[A-Z_]+$/.test(result.error?.code)?result.error.code:'CLEANING_BACKEND_UNAVAILABLE',r.status);return result;};
+ const repository=createRepository(supabase),pricing=createPricingRepository(supabase),chatRepository=createChatRepository(supabase);
+ const leadContext=async s=>{scope(s);return (await action('lead',{conversation_id:s.conversationId})).lead;};
+ const serviceArea=async(s,address)=>{scope(s);const active=await pricing.action(salon,'active');const c=active?.policy?.coverage;return !!(c?.boundariesConfirmed&&address?.line1&&address.state===c.state&&c.cities.some(x=>x.toLowerCase()===address.city.toLowerCase()));};
+ async function constraints(s,t){scope(s);const evidence=await action('jobs');if(!evidence.complete)return {...evidence,busy:[]};
+  const start=new Date(Date.parse(t.start_at)-86400000).toISOString(),end=new Date(Date.parse(t.end_at)+86400000).toISOString();return {...evidence,...await backend('calendar/busy',{start,end})};}
+ const availability={constraints,async list(s,t){scope(s);if(!t.scheduling?.availabilityConfirmed)return [];
+  const start=Math.ceil((Date.now()+t.minimum_notice_minutes*60000)/1800000)*1800000,end=Date.now()+t.scheduling.maximumHorizonDays*86400000;
+  const evidence={...await action('jobs'),...await backend('calendar/busy',{start:new Date(start).toISOString(),end:new Date(end).toISOString()})},slots=[];
+  for(let n=start;n<end&&slots.length<10;n+=1800000){const slot={start_at:new Date(n).toISOString(),end_at:new Date(n+t.required_duration_minutes*60000).toISOString()};if(checkBookingSlot(t,slot,evidence).allowed)slots.push(slot);}return slots;
+ },async recheck(s,t){return checkBookingSlot(t,t,await constraints(s,t)).allowed;}};
+ const provider={mode:'production_google',async book(s,t){scope(s);if(!bookingEnabled)throw fail('CLEANING_BOOKING_DISABLED');return backend('calendar/book',{operation_id:t.operation_id});}};
+ const staffRepository=staff.createStaffRepository(supabase);
+ const staffNotifications=staff.createJobNotifications({repository:staffRepository,enabled:staffEnabled,recordDiagnostic,
+  loadJob:staff.createJobLoader({repository:staffRepository,loadCustomerJobContext:async s=>{scope(s);await action('assign',{booking_id:s.bookingId});const lead=await leadContext(s);return {salonId:salon,conversationId:s.conversationId,firstName:lead.name?.trim().split(/\s+/)[0],instructions:lead.answers?.notes||''};}}),
+  verifyCalendar:async(job)=>backend('calendar/evidence',{booking_id:job.id}),
+  transport:{async send(p){if(!staffEnabled||p.salon!==salon)throw fail('CLEANING_STAFF_DISPATCH_DISABLED');return createTwilioAdapter({client:twilioClient,enabled:true,allowedRecipients:[p.to],maxSends:1,publicBaseUrl:env.PUBLIC_BASE_URL,statusPath:'/cleaning-staff-status',recordDiagnostic}).send({...p,from:env.CLEANING_SENDER});}}
+ });
+ const customerRuntime=require('./cleaningCustomerRuntime').createCleaningCustomerRuntime({supabase,enabled:runtimeEnabled,bookingEnabled,leadContext,serviceArea,availability,provider,jobNotifications:staffNotifications,recordDiagnostic,
+  authorizeProductionBooking:async s=>{scope(s);const b=await action('status');return bookingEnabled&&b.automation_enabled&&b.consent_reviewed;}});
+ const sms={isAllowed:to=>sendsEnabled&&/^\+[1-9]\d{7,14}$/.test(to),canSend:to=>sendsEnabled&&/^\+[1-9]\d{7,14}$/.test(to),
+  async send(p){if(!sendsEnabled||p.salon!==salon)throw fail('CLEANING_SMS_DISABLED');const c=await repository.provider(p.salon,p.conversation,'context',{operation:p.operation});
+   if(c.customer!==p.to||c.sender!==p.from||c.provider_account!==env.TWILIO_ACCOUNT_SID)throw fail('CLEANING_SMS_SCOPE');
+   return createTwilioAdapter({client:twilioClient,enabled:true,allowedRecipients:[p.to],maxSends:1,publicBaseUrl:env.PUBLIC_BASE_URL,recordDiagnostic}).send(p);},
+  lookup:createTwilioAdapter({client:twilioClient,repository,lookupEnabled:env.INBOX_PROVIDER_EVIDENCE_ENABLED==='true'}).lookup};
+ const transport=createRetellTransport({apiKey:env.RETELL_API_KEY,fetcher,recordDiagnostic,timeoutMs:90000,enabled:runtimeEnabled,maxRequests:Number(env.CLEANING_RETELL_PROCESS_REQUEST_LIMIT||0)});
+ const runtime=require('../messaging/controlledRuntime').createControlledRuntime({enabled:runtimeEnabled,repository,supabase,salonIds:salon?[salon]:[],transport,sms,booking:customerRuntime.booking,cleaningRuntime:customerRuntime,cleaningSalonIds:salon?[salon]:[],recordDiagnostic,
+  googleEvidence:{async lookup(i){if(i.salon!==salon||i.kind!=='booking')return null;const e=await backend('calendar/evidence',{operation_id:i.operation});return e?.verified&&e.status==='confirmed'?{...i,verified:true,salon_id:salon,conversation_id:i.conversation,kind:'booking',outcome:'confirmed',provider_id:e.event_id}:null;}}});
+ const router=express.Router();router.use(auth(key));
+ const wrap=fn=>async(req,res)=>{const correlationId=randomUUID();try{res.json(await fn(req.body||{}));}catch(e){recordDiagnostic({stage:'cleaning_connection',code:e.code||'CLEANING_CONNECTION_FAILED',correlationId});res.status(e.status||503).json({error:e.code||'CLEANING_CONNECTION_FAILED',correlationId});}};
+ router.post('/status',wrap(async()=>({...await action('status'),runtimeEnabled,sendsEnabled,bookingEnabled,staffEnabled,retellConfigured:!!env.RETELL_API_KEY,backend:await backend('status')})));
+ router.post('/intake',wrap(async p=>{if(Object.keys(p).some(k=>k!=='intake_id')||!/^[-a-f0-9]{36}$/i.test(p.intake_id||''))throw fail('CLEANING_INVALID_REQUEST',400);
+  const b=await action('status');if(!b.intake_enabled)throw fail('CLEANING_INTAKE_DISABLED',503);
+  const {binding,receipt}=await backend('intake',p);if(receipt.kind!=='normalized_intake'||!receipt.data?.lead||receipt.intakeId!==p.intake_id)throw fail('CLEANING_INTAKE_EVIDENCE_REQUIRED');
+  return action('ingest',{...binding,intake_id:p.intake_id,lead:receipt.data.lead});}));
+ router.post('/booking',wrap(p=>action('booking',{operation_id:p.operation_id,booking_id:p.booking_id})));
+ let running=false;
+ async function tick(){if(running||!runtimeEnabled&&!staffEnabled)return {disabled:true};running=true;try{
+  if(runtimeEnabled){for(const pending of await action('pending')){
+   const receipt=await action('claim',{intake_id:pending.intake_id});if(!receipt.claimed)continue;
+   let prepared;try{
+    const capability=randomBytes(32).toString('hex');prepared=await chatRepository.action(salon,receipt.conversation_id,'prepare',{generation:receipt.generation,capability_hash:createHash('sha256').update(capability).digest('hex'),booking_context:{status:'none'}});
+    if(!prepared.claimed)throw fail('CLEANING_SESSION_ALREADY_ATTEMPTED');
+    const state=await repository.action(salon,receipt.conversation_id,'get');if(state.state.mode!=='ai'||state.state.suppressed||!state.state.consent_verified||state.state.generation!==receipt.generation)throw fail('CLEANING_SESSION_INELIGIBLE');
+    const created=await transport.createChat({agent_id:prepared.agent_id,agent_version:prepared.agent_version,metadata:{inbox_session_id:prepared.session_id},retell_llm_dynamic_variables:{coordinator_context:JSON.stringify({version:1,lead:{answers:receipt.lead.answers,ranges:receipt.lead.ranges},history:[],booking:{status:'none'}}),coordinator_session_key:capability,coordinator_generation:String(receipt.generation),coordinator_handling:state.state.mode,coordinator_suppressed:String(state.state.suppressed||!state.state.consent_verified)}});
+    if(created.chat_type!=='api_chat'||created.agent_id!==prepared.agent_id||typeof created.chat_id!=='string')throw fail('CLEANING_INVALID_CHAT');
+    const ready=await chatRepository.action(salon,receipt.conversation_id,'ready',{session_id:prepared.session_id,chat_id:created.chat_id});if(!ready.ready)throw fail('CLEANING_SESSION_INELIGIBLE');
+    const result=await runtime.chatAdapter.initialForm({salonId:salon,conversationId:receipt.conversation_id,sessionId:prepared.session_id,context:{intake_id:receipt.intake_id,answers:receipt.lead.answers,ranges:receipt.lead.ranges}});
+    if(result.status==='uncertain'||result.discarded)throw fail('CLEANING_HANDOFF_UNCERTAIN');await action('finish',{intake_id:receipt.intake_id,status:'completed'});
+   }catch(e){if(prepared?.claimed)await chatRepository.action(salon,receipt.conversation_id,'fail',{session_id:prepared.session_id});await action('finish',{intake_id:receipt.intake_id,status:'uncertain'});recordDiagnostic({stage:'cleaning_handoff',code:e.code||'CLEANING_HANDOFF_UNCERTAIN',correlationId:receipt.intake_id});}
+  }await runtime.tick();}
+  if(staffEnabled){await staffNotifications.preparePending(salon);for(const id of await action('staff_queue'))await staffNotifications.dispatchOne(salon,id);}
+ }finally{running=false;}}
+ return {router,runtime,customerRuntime,staffRepository,staffNotifications,tick,enabled:runtimeEnabled||staffEnabled,
+  staffVerifier:staff.createStaffProviderVerifier({client:twilioClient,accountSid:env.TWILIO_ACCOUNT_SID,sender:env.CLEANING_SENDER,enabled:env.INBOX_PROVIDER_EVIDENCE_ENABLED==='true'}),
+  toolsEnabled:runtimeEnabled,staffSalonIds:salon?[salon]:[],salon};
+}
+module.exports={createCleaningConnections,auth};

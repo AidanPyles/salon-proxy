@@ -49,15 +49,15 @@ const cleaningPricing=createPricingService({repository:createPricingRepository(s
 app.use(createCleaningPricingRouter({supabase,service:cleaningPricing,databaseProjectRef:new URL(process.env.SUPABASE_URL).hostname.split('.')[0],enabledSalonIds:(process.env.CLEANING_SETTINGS_SALON_IDS||'').split(',').filter(Boolean)}));
 // No setting or environment flag can expose an unbound/sans-auth booking tool.
 // A separately reviewed signed session/evidence/provider binding is required.
-const staffRepository=require('./services/cleaningJobNotifications').createStaffRepository(supabase);
-const staffNotifications=require('./services/cleaningJobNotifications').createJobNotifications({repository:staffRepository,enabled:false,
- loadJob:require('./services/cleaningJobNotifications').createJobLoader({repository:staffRepository}),
- verifyCalendar:async()=>null});
-const cleaningCustomerRuntime=require('./services/cleaningCustomerRuntime').createCleaningCustomerRuntime({supabase,enabled:false,jobNotifications:staffNotifications});
-app.use(require('./routes/cleaningStaffStatus').createStaffStatusRouter({repository:staffRepository,notifications:staffNotifications,enabledSalonIds:[],
+const cleaningConnections=require('./services/cleaningConnections').createCleaningConnections({supabase,twilioClient,recordDiagnostic:event=>console.error(JSON.stringify(event))});
+const staffRepository=cleaningConnections.staffRepository,staffNotifications=cleaningConnections.staffNotifications,cleaningCustomerRuntime=cleaningConnections.customerRuntime;
+app.use('/internal/cleaning',cleaningConnections.router);
+app.use(require('./routes/cleaningStaffStatus').createStaffStatusRouter({repository:staffRepository,notifications:staffNotifications,enabledSalonIds:cleaningConnections.staffSalonIds,verifyProviderMessage:cleaningConnections.staffVerifier,
  security:createSecurity({supabase,authToken:process.env.TWILIO_AUTH_TOKEN,accountSid:process.env.TWILIO_ACCOUNT_SID,publicBaseUrl:PUBLIC_BASE_URL})}));
-app.use('/cleaning-tools',require('./routes/cleaningQuoteTools').createCleaningQuoteToolsRouter({enabled:false,tools:cleaningCustomerRuntime,
+app.use('/cleaning-tools',require('./routes/cleaningQuoteTools').createCleaningQuoteToolsRouter({enabled:cleaningConnections.toolsEnabled,tools:cleaningCustomerRuntime,
  authenticateRetell:require('./messaging/retellToolAuthentication').createRetellToolAuthentication({apiKey:process.env.RETELL_API_KEY})}));
+if(cleaningConnections.enabled){const timer=setInterval(()=>cleaningConnections.tick().catch(()=>{}),5000);timer.unref();}
+
 app.use(require('./routes/cleaningOperations').createCleaningOperationsRouter({supabase,operations:cleaningCustomerRuntime.operations,enabledSalonIds:controlledSalonIds}));
 
 const controlledRepository = createRepository(supabase);
@@ -73,17 +73,21 @@ const controlledSms = createTwilioAdapter({client: twilioClient, repository: con
 const controlledRuntime = createControlledRuntime({enabled:runtimeEnabled, repository:controlledRepository,
   cleaningRuntime:cleaningCustomerRuntime,cleaningSalonIds:[], // No customer activation/mapping approved.
   recordDiagnostic:event=>console.error(JSON.stringify(event)),
-  supabase, salonIds:controlledSalonIds, sms:controlledSms,
+  supabase, salonIds:controlledSalonIds.filter(id=>id!==cleaningConnections.salon), sms:controlledSms,
   transport:createRetellTransport({apiKey:process.env.RETELL_API_KEY,enabled:runtimeEnabled,maxRequests:Number(process.env.INBOX_TEST_MAX_RETELL_REQUESTS||0)}),
   // No cleaning pricing/approval/schedule assumptions: mutation remains closed.
   booking:{mode:'external',readState:async()=>({status:'pending'}),authorize:async()=>({allowed:false}),book:async()=>{throw Error('CLEANING_BOOKING_NOT_CONFIGURED');}},
   googleEvidence:createBookingEvidenceBridge({url:process.env.INBOX_BOOKING_EVIDENCE_URL,key:process.env.INTERNAL_API_KEY,enabled:evidenceEnabled})});
-app.use(createControlledRouter({
+const controlledRouterFor = runtime => createControlledRouter({
   repository: controlledRepository, supabase, enabledSalonIds: controlledSalonIds,
-  chatAdapter: controlledRuntime.chatAdapter, reconciler: controlledRuntime.reconciler,
+  chatAdapter: runtime.chatAdapter, reconciler: runtime.reconciler,
   security: createSecurity({ supabase, authToken: process.env.TWILIO_AUTH_TOKEN,
     accountSid: process.env.TWILIO_ACCOUNT_SID, publicBaseUrl: process.env.PUBLIC_BASE_URL }),
-}));
+});
+const cleaningControlledRouter=controlledRouterFor(cleaningConnections.runtime),otherControlledRouter=controlledRouterFor(controlledRuntime);
+// Only ClearSunday's authenticated dashboard actions use its provider composition.
+// Signed inbound/status processing is shared; other tenants retain their adapter.
+app.use((req,res,next)=>(req.body?.salon_id===cleaningConnections.salon?cleaningControlledRouter:otherControlledRouter)(req,res,next));
 if(runtimeEnabled){
   // No startup dispatch and no provider retry. Uncertain work is excluded by DB receipts.
   const timer=setInterval(()=>{controlledRuntime.tick().catch(()=>{});},5000);timer.unref();

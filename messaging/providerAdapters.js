@@ -27,15 +27,15 @@ function createTwilioAdapter({client,repository,publicBaseUrl,enabled=false,look
   }
  };
 }
-function createRetellTransport({apiKey,enabled=false,fetcher=fetch,maxRequests=0}){
- let used=0;
+function createRetellTransport({apiKey,enabled=false,fetcher=fetch,maxRequests=0,timeoutMs=20000,recordDiagnostic=()=>{}}){
+ let used=0;const diagnostics=require('./retellDiagnostics').createRetellDiagnostics({record:recordDiagnostic,fetchImpl:fetcher});
  const post=async(path,body)=>{
   if(!enabled||!apiKey||!Number.isSafeInteger(maxRequests)||used>=maxRequests)throw Error('INBOX_CHAT_DISABLED');
   used++;
-  const r=await fetcher('https://api.retellai.com'+path,{method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+  const r=await diagnostics.fetch('https://api.retellai.com'+path,{method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});
   if(!r.ok)throw Object.assign(Error('INBOX_RETELL_UNCERTAIN'),{status:r.status});return r.json(); // deliberately no retry; never copy provider body
  };
- return {mode:'external',createChat:async body=>{const version=Number(body.agent_version);if(!Number.isSafeInteger(version)||version<0)throw Error('INBOX_AGENT_VERSION_REQUIRED');return post('/create-chat',{...body,agent_version:version});},createChatCompletion:body=>post('/create-chat-completion',body)};
+ return {mode:'external',createChat:async body=>{const version=Number(body.agent_version);if(!Number.isSafeInteger(version)||version<0)throw Error('INBOX_AGENT_VERSION_REQUIRED');return diagnostics.run('create',()=>post('/create-chat',{...body,agent_version:version}));},createChatCompletion:body=>diagnostics.run('complete',()=>post('/create-chat-completion',body))};
 }
 // getOperation must return the guarded backend ledger row, never browser input.
 function createGoogleEvidence({getOperation,getCalendar,enabled=false}){

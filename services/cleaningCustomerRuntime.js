@@ -9,7 +9,7 @@ const {createCleaningOperations}=require('./cleaningOperations');
 const {responsePlan}=require('./cleaningResponsePlan');
 const {appointmentLabel,durationLabel,moneyLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
-function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,recordDiagnostic=()=>{}}){
+function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{}}){
  const repository=createPricingRepository(supabase),chat=createChatRepository(supabase),operations=createCleaningOperations(supabase);
  const pricing=createPricingService({repository,allowSynthetic,quoteContext:async(salonId,{conversationId,input})=>({coverageVerified:typeof serviceArea==='function'&&await serviceArea({salonId,conversationId},input.serviceAddress)===true,completedVisits:(await operations.action({salonId,conversationId},'visit_count')).completed_visits})}),authorize=createPricingSessionAuthorizer(chat);
  const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository});
@@ -23,7 +23,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
  };
  const services=createCleaningQuoteTools({repository,pricing,authorize,leadContext:async s=>{
   if(typeof leadContext!=='function')throw fail('CLEANING_LEAD_BINDING_REQUIRED',503);return leadContext(s);
- },evidence,availability,provider,bookingEnabled:enabled&&provider?.mode==='mock',requireAddress:true,serviceArea,operations,jobNotifications,recordDiagnostic});
+ },evidence,availability,provider,bookingEnabled:enabled&&(provider?.mode==='mock'||bookingEnabled),authorizeProductionBooking,requireAddress:true,serviceArea,operations,jobNotifications,recordDiagnostic});
  async function collectAddress(s){const c=await ctx(s),changes=parseChanges(c.message?.body,c.question);if(!changes)return;
   const prior=await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});
   if(Object.entries(changes).some(([k,v])=>hash(prior.input[k]??null)!==hash(v)))await repository.action(s.salonId,'scope',{conversation_id:s.conversationId,expected_revision:prior.revision,input:require('./cleaningCustomerAnswers').mergeScopeInput(prior.input,changes)});
@@ -77,6 +77,6 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(typeof plan.body!=='string'||!plan.body.trim()||plan.body.length>1600)throw fail('CLEANING_RESPONSE_REQUIRED',409);
   return chat.action(salonId,conversationId,'turn_finish',{session_id:sessionId,turn_id:turnId,body:plan.body});
  },booking:{mode:'mock',readState:async()=>({status:'pending'}),authorize:async()=>({allowed:false}),book:async()=>{throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);}},
- status:{enabled,productionBooking:false,customerConsent:'review_required'}};
+ status:{enabled,productionBooking:enabled&&bookingEnabled,customerConsent:'review_required'}};
 }
 module.exports={createCleaningCustomerRuntime};
