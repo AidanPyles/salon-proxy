@@ -9,4 +9,9 @@ function durationLabel(minutes){
  return [hours?`${hours} ${hours===1?'hour':'hours'}`:'',rest?`${rest} min`:''].filter(Boolean).join(' ');
 }
 function moneyLabel(cents){return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:cents%100?2:0}).format(cents/100);}
-module.exports={TIME_ZONE,appointmentLabel,durationLabel,moneyLabel};
+function paymentLabel(terms){
+ const p=terms?.payment_terms;
+ return p?.method==='manual_stripe_invoice'&&p.invoice_after==='confirmed_cleaning_completion'&&p.payment_due==='same_day'&&p.automatic_collection===false&&p.tracking==='stripe'
+  ?" We'll send a Stripe invoice after your cleaning is confirmed complete. Payment is due that day.":'';
+}
+module.exports={TIME_ZONE,appointmentLabel,durationLabel,moneyLabel,paymentLabel};

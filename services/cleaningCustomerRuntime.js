@@ -7,7 +7,7 @@ const {createPricingSessionAuthorizer,createCleaningQuoteTools}=require('./clean
 const {createCustomerApprovalEvidence,createApprovalEvidenceRepository,renderPresentation}=require('./cleaningApprovalEvidence');
 const {createCleaningOperations}=require('./cleaningOperations');
 const {responsePlan}=require('./cleaningResponsePlan');
-const {appointmentLabel,durationLabel,moneyLabel}=require('./cleaningCustomerCopy');
+const {appointmentLabel,durationLabel,moneyLabel,paymentLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
 function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{}}){
  const repository=createPricingRepository(supabase),chat=createChatRepository(supabase),operations=createCleaningOperations(supabase);
@@ -62,7 +62,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   }
   let plan=responsePlan(name,result,input,prior);
   if(result.status==='confirmed'&&result.appointment_id){const q=await repository.action(s.salonId,'quote',{conversation_id:s.conversationId,quote_id:input.quote_id}),slot=await repository.action(s.salonId,'slot',{conversation_id:s.conversationId,quote_id:q.id,slot_id:input.slot_id});
-   plan={body:`${q.terms.test_only?'TEST ONLY. ':''}Your cleaning is booked for ${appointmentLabel(slot.start_at)} at ${formatAddress(q.terms.inputs.serviceAddress)}. ${moneyLabel(q.terms.amount_cents)}${q.terms.flat_rate?' for the agreed scope':` for ${durationLabel(q.terms.required_duration_minutes)}`}. We look forward to helping!`};
+   plan={body:`${q.terms.test_only?'TEST ONLY. ':''}Your cleaning is booked for ${appointmentLabel(slot.start_at)} at ${formatAddress(q.terms.inputs.serviceAddress)}. ${moneyLabel(q.terms.amount_cents)}${q.terms.flat_rate?' for the agreed scope':` for ${durationLabel(q.terms.required_duration_minutes)}`}.${paymentLabel(q.terms)} We look forward to helping!`};
   }
   if(Object.keys(plan).length){const state=await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});await operations.savePlan(s,{...plan,scope_revision:state.revision});}
   return result;

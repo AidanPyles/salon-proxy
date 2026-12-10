@@ -28,7 +28,7 @@ function validateBusinessPolicy(p){
  if(!p.coverage||!Array.isArray(p.coverage.cities)||!p.coverage.cities.length||p.coverage.cities.some(c=>typeof c!=='string'||!c.trim())||p.coverage.state!=='CA'||typeof p.coverage.boundariesConfirmed!=='boolean')throw fail('CLEANING_INVALID_COVERAGE');
  if(!p.tax||!['owner_review','not_required'].includes(p.tax.status)||p.tax.rate!==null)throw fail('CLEANING_TAX_REVIEW_REQUIRED');
  if(!p.rules||p.rules.bedroomSurchargeCents!==0||p.rules.extraPetFeeCents!==0||p.rules.otherSurcharges!==false||p.rules.partialHome!=='owner_review'||p.rules.futureRecurringBookingAuthorized!==false||p.rules.cancellationRescheduling!=='owner_review'||!Array.isArray(p.rules.reviewRequests)||!Array.isArray(p.rules.outOfScope))throw fail('CLEANING_INVALID_SCOPE_RULES');
- if(p.rules.payments!=='unfinished'||p.rules.cleanerNotifications!=='unfinished'||!Array.isArray(p.rules.exclusions)||typeof p.rules.priceTerms!=='string')throw fail('CLEANING_INVALID_SCOPE_RULES');
+ if(!['unfinished','manual_stripe_invoice_after_completion'].includes(p.rules.payments)||p.rules.cleanerNotifications!=='unfinished'||!Array.isArray(p.rules.exclusions)||typeof p.rules.priceTerms!=='string')throw fail('CLEANING_INVALID_SCOPE_RULES');
 }
 function evaluate(p,i,context={}){
  const allowed=['serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
@@ -69,6 +69,7 @@ function evaluate(p,i,context={}){
  return {status:'quoted',currency:'USD',test_only:p.synthetic,amount_cents:amount,required_duration_minutes:minutes,duration_provisional:!p.scheduling.durationsReviewed,flat_rate:true,
   buffer_before_minutes:p.bufferBeforeMinutes,buffer_after_minutes:p.bufferAfterMinutes,minimum_notice_minutes:p.minimumNoticeMinutes,scheduling:structuredClone(p.scheduling),tax_review_required:p.tax.status!=='not_required',
   service_name:service.name,service_scope:service.scope,exclusions:p.rules.exclusions,price_terms:p.rules.priceTerms,pricing_schema:2,size_range:range,
+  payment_terms:p.rules.payments==='manual_stripe_invoice_after_completion'?{method:'manual_stripe_invoice',invoice_after:'confirmed_cleaning_completion',payment_due:'same_day',automatic_collection:false,tracking:'stripe'}:null,
   discount_evidence:{completed_visits:eligible?context.completedVisits:null,applied:!!discount,frequency:i.frequencyCode},
   breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:extras.map(e=>({code:e.code,amount_cents:e.priceCents,minutes:e.minutes})),discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:structuredClone(i)};
 }

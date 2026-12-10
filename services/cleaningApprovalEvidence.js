@@ -3,7 +3,7 @@ const {fail}=require('./cleaningPricing');
 const normalize=s=>typeof s==='string'?s.toLowerCase().trim().replace(/[.!]+$/,'').replace(/\s+/g,' '):'';
 const snapshot=q=>({id:q.id,version_id:q.version_id,scope_revision:q.scope_revision,terms:q.terms,expires_at:q.expires_at});
 const slotSnapshot=s=>({id:s.id,start_at:s.start_at,end_at:s.end_at});
-const {appointmentLabel,durationLabel,moneyLabel}=require('./cleaningCustomerCopy');
+const {appointmentLabel,durationLabel,moneyLabel,paymentLabel}=require('./cleaningCustomerCopy');
 function slotLabel(slot,month='long'){return new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',year:'numeric',month,day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(slot.start_at));}
 // Prompt semantics come from the exact persisted outbound body, never a model
 // variable or the table's broad `booking` kind. Legacy selection-only wording
@@ -38,7 +38,7 @@ function renderPresentation(q,slots,kind,clarification=false,clarificationQuesti
  // Do not repeat accepted terms on each slot clarification.
  if(clarification&&kind==='quote')return prefix+approvalQuestion(kind,slots,clarification,clarificationQuestion,promptIntent);
  if(clarification&&slots.length===1&&clarificationQuestion?.startsWith('You chose '))return prefix+clarificationQuestion;
- return heading+' '+approvalQuestion(kind,slots,clarification,clarificationQuestion,promptIntent);
+ return heading+(kind==='quote'?paymentLabel(t):'')+' '+approvalQuestion(kind,slots,clarification,clarificationQuestion,promptIntent);
 }
 const clarify=(reason,question=QUESTIONS.book)=>({status:'not_verified',reason,clarification_question:question});
 function interpretApproval(body,presentation){
