@@ -424,7 +424,7 @@ async function logAutomatedOutboundMessage({
 }
 
 async function sendAndLogAutomatedMessage({ salon, customerNumber, message }) {
-  if (controlledSalonSet.has(salon.id)) return { sent: false, controlledMessaging: true };
+  if (salon.active === false || controlledSalonSet.has(salon.id)) return { sent: false, controlledMessaging: true };
   const finalMessage = buildFinalSmsMessage(message);
 
   const alreadySentRecently = await hasRecentAutomatedOutboundMessage({
@@ -566,7 +566,7 @@ app.post("/admin-create-client", async (req, res) => {
       .select()
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Admin create salon error:", salonError);
       return res.status(500).json({
         success: false,
@@ -703,7 +703,7 @@ app.post("/dashboard-send-message", async (req, res) => {
       .eq("id", salon_id)
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Salon lookup error:", salonError);
       return res.status(404).json({
         success: false,
@@ -826,7 +826,7 @@ app.post("/dashboard-start-conversation", async (req, res) => {
       .eq("id", salon_id)
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Start conversation salon lookup error:", salonError);
       return res.status(404).json({
         success: false,
@@ -956,7 +956,7 @@ app.post("/sms-webhook", async (req, res) => {
       .eq("twilio_number", to)
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Salon lookup error:", salonError);
       return res.send("");
     }
@@ -1168,7 +1168,7 @@ app.post("/voice-webhook", async (req, res) => {
       .eq("twilio_number", to)
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Voice salon lookup error:", salonError);
       return res.type("text/xml").send("<Response></Response>");
     }
@@ -1222,7 +1222,7 @@ app.post("/call-status", async (req, res) => {
       .eq("twilio_number", to)
       .single();
 
-    if (salonError || !salon) {
+    if (salonError || !salon || salon.active === false) {
       console.error("Call status salon lookup error:", salonError);
       return res.type("text/xml").send("<Response></Response>");
     }
