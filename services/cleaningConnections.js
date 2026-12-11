@@ -6,7 +6,7 @@ const {createRepository}=require('../messaging/controlledMessaging');
 const {createChatRepository}=require('../messaging/retellChatMockAdapter');
 const {createTwilioAdapter,createRetellTransport}=require('../messaging/providerAdapters');
 const staff=require('./cleaningJobNotifications');
-const {checkBookingSlot,effectiveNoticeMinutes}=require('./cleaningBookingRules');
+const {checkBookingSlot,effectiveNoticeMinutes,buildCleaningSlots}=require('./cleaningBookingRules');
 function auth(key){return(req,res,next)=>{const value=req.get('x-cleaning-connection-key');if(!key||key.length<43||!value||!timingSafeEqual(createHash('sha256').update(key).digest(),createHash('sha256').update(value).digest()))return res.status(401).json({error:'CLEANING_CONNECTION_UNAUTHORIZED'});next();};}
 async function syncConfirmedJobDetails({salon,jobs,sync,record,diagnostic}){
  for(const job of jobs){try{await sync({booking_id:job.booking_id});}catch(e){
@@ -36,8 +36,8 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
  const availability={constraints,async list(s,t){scope(s);if(!t.scheduling?.availabilityConfirmed)return [];
   const jobs=await action('jobs'),notice=effectiveNoticeMinutes(t,jobs.currentMinimumNoticeMinutes??0);if(!Number.isFinite(notice))return [];
   const start=Math.ceil((Date.now()+notice*60000)/1800000)*1800000,end=Date.now()+t.scheduling.maximumHorizonDays*86400000;
-  const evidence={...jobs,...await backend('calendar/busy',{start:new Date(start).toISOString(),end:new Date(end).toISOString()})},slots=[];
-  for(let n=start;n<end&&slots.length<10;n+=1800000){const slot={start_at:new Date(n).toISOString(),end_at:new Date(n+t.required_duration_minutes*60000).toISOString()};if(checkBookingSlot(t,slot,evidence).allowed)slots.push(slot);}return slots;
+  const evidence={...jobs,...await backend('calendar/busy',{start:new Date(start).toISOString(),end:new Date(end).toISOString()})};
+  return buildCleaningSlots(t,evidence);
  },async recheck(s,t){return checkBookingSlot(t,t,await constraints(s,t)).allowed;}};
  const provider={mode:'production_google',async book(s,t){scope(s);if(!bookingEnabled)throw fail('CLEANING_BOOKING_DISABLED');return usage.run(s,'booking',t.operation_id,undefined,claim=>backend('calendar/book',{operation_id:t.operation_id,authorized_until:claim.expires_at,...(claim.mode==='restricted_test'?{expected_calendar_id:claim.calendar_id}:{})}));}};
  const staffRepository=staff.createStaffRepository(supabase);

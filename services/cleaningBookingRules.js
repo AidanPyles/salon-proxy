@@ -1,6 +1,6 @@
 // Pure scheduling filter. Evidence comes from the server's calendar/roster port,
 // never customer or Retell inputs. Missing evidence fails closed.
-function localParts(value,timeZone){const d=new Date(value);if(!Number.isFinite(d.getTime()))return null;const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',weekday:'short',hourCycle:'h23'}).formatToParts(d).map(x=>[x.type,x.value]));return {date:`${p.year}-${p.month}-${p.day}`,day:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday),minute:Number(p.hour)*60+Number(p.minute)};}
+const {localParts,reservationPlan,travelFitsGap}=require('./cleaningReservation');
 function effectiveNoticeMinutes(terms,current=0){
  if(!Number.isSafeInteger(terms.minimum_notice_minutes)||terms.minimum_notice_minutes<0||!Number.isSafeInteger(current)||current<0)return NaN;
  return Math.max(terms.minimum_notice_minutes,current);
@@ -11,21 +11,21 @@ function checkBookingSlot(terms,slot,evidence,now=Date.now()){
  if(!s?.availabilityConfirmed||!s.startDate||!s.durationsReviewed||!s.breaksConfirmed)return reject('cleaner_review_required');
  if(!evidence||evidence.complete!==true||!Array.isArray(evidence.jobs)||!Array.isArray(evidence.busy)||!Number.isSafeInteger(evidence.travelBeforeMinutes)||evidence.travelBeforeMinutes<0||!Number.isSafeInteger(evidence.travelAfterMinutes)||evidence.travelAfterMinutes<0)return reject('scheduling_evidence_required');
  const start=Date.parse(slot.start_at),end=Date.parse(slot.end_at),a=localParts(start,s.timeZone),b=localParts(end,s.timeZone);
- if(!a||!b||end-start!==terms.required_duration_minutes*60000)return reject('duration_mismatch');
+ const plan=reservationPlan(terms,slot.start_at);if(!plan.allowed)return plan;
+ if(!a||!b||end!==Date.parse(plan.end_at))return reject('duration_mismatch');
  const notice=effectiveNoticeMinutes(terms,evidence.currentMinimumNoticeMinutes??0);
  if(!Number.isFinite(notice)||start<now+notice*60000)return reject('minimum_notice');
  if(start>now+s.maximumHorizonDays*86400000)return reject('booking_horizon');
  if(a.date<s.startDate||a.date!==b.date||!s.workingDays.includes(a.day)||a.minute<s.startMinute||b.minute>s.endMinute)return reject('working_hours');
- if(s.breaks.some(x=>x.day===a.day&&a.minute<x.endMinute&&b.minute>x.startMinute))return reject('required_break');
  for(const job of evidence.jobs)if(!localParts(job.start_at,s.timeZone)||!Number.isFinite(Date.parse(job.end_at))||Date.parse(job.end_at)<=Date.parse(job.start_at))return reject('scheduling_evidence_required');
  if(evidence.jobs.filter(x=>localParts(x.start_at,s.timeZone).date===a.date).length>=s.maximumJobsPerDay)return reject('daily_job_limit');
  const before=Math.max(s.minimumGapMinutes,evidence.travelBeforeMinutes,terms.buffer_before_minutes),after=Math.max(s.minimumGapMinutes,evidence.travelAfterMinutes,terms.buffer_after_minutes);
  if(evidence.jobs.some(j=>start<Date.parse(j.end_at)+before*60000&&end+after*60000>Date.parse(j.start_at)))return reject('travel_or_job_conflict');
  // Travel cannot consume breaks or extend beyond working hours when adjacent
  // jobs exist. The port supplies required route time, not guessed distances.
- const earlier=evidence.jobs.some(j=>localParts(j.start_at,s.timeZone).date===a.date&&Date.parse(j.end_at)<=start),later=evidence.jobs.some(j=>localParts(j.start_at,s.timeZone).date===a.date&&Date.parse(j.start_at)>=end);
- const workStart=a.minute-(earlier?evidence.travelBeforeMinutes:0),workEnd=b.minute+(later?evidence.travelAfterMinutes:0);
- if(workStart<s.startMinute||workEnd>s.endMinute||s.breaks.some(x=>x.day===a.day&&workStart<x.endMinute&&workEnd>x.startMinute))return reject('travel_or_break_conflict');
+ const dayJobs=evidence.jobs.filter(j=>localParts(j.start_at,s.timeZone).date===a.date);
+ const earlier=dayJobs.filter(j=>Date.parse(j.end_at)<=start).sort((x,y)=>Date.parse(y.end_at)-Date.parse(x.end_at))[0],later=dayJobs.filter(j=>Date.parse(j.start_at)>=end).sort((x,y)=>Date.parse(x.start_at)-Date.parse(y.start_at))[0];
+ if(earlier&&!travelFitsGap(s,earlier.end_at,slot.start_at,evidence.travelBeforeMinutes)||later&&!travelFitsGap(s,slot.end_at,later.start_at,evidence.travelAfterMinutes))return reject('travel_or_break_conflict');
  for(const busy of evidence.busy){const x=Date.parse(busy.start_at),y=Date.parse(busy.end_at);if(!Number.isFinite(x)||!Number.isFinite(y)||y<=x)return reject('scheduling_evidence_required');if(start<y&&end>x)return reject('calendar_conflict');}
  return {allowed:true};
 }
@@ -36,4 +36,10 @@ function resolveLosAngelesTime(value){
  if(matches.length!==1)throw Object.assign(Error('CLEANING_AMBIGUOUS_LOCAL_TIME'),{code:'CLEANING_AMBIGUOUS_LOCAL_TIME'});
  return new Date(matches[0]).toISOString();
 }
-module.exports={effectiveNoticeMinutes,checkBookingSlot,localParts,resolveLosAngelesTime};
+function buildCleaningSlots(terms,evidence,now=Date.now()){
+ const notice=effectiveNoticeMinutes(terms,evidence.currentMinimumNoticeMinutes??0);if(!Number.isFinite(notice))return [];
+ const first=Math.ceil((now+notice*60000)/1800000)*1800000,last=now+terms.scheduling.maximumHorizonDays*86400000,slots=[];
+ for(let n=first;n<last&&slots.length<10;n+=1800000){const plan=reservationPlan(terms,new Date(n).toISOString());if(!plan.allowed)continue;const slot={start_at:plan.start_at,end_at:plan.end_at};if(checkBookingSlot(terms,slot,evidence,now).allowed)slots.push(slot);}
+ return slots;
+}
+module.exports={effectiveNoticeMinutes,checkBookingSlot,localParts,resolveLosAngelesTime,buildCleaningSlots};

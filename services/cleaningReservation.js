@@ -1,0 +1,53 @@
+// Pure scheduling only. Vendored identically in sales/src/services/cleaning/reservationPlan.cjs.
+// Saved quote rules determine elapsed time; no price, payroll or paid/unpaid classification.
+const bad=reason=>({allowed:false,reason});
+function localParts(value,timeZone){const d=new Date(value);if(!Number.isFinite(d.getTime()))return null;const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',weekday:'short',hourCycle:'h23'}).formatToParts(d).map(x=>[x.type,x.value]));return {date:`${p.year}-${p.month}-${p.day}`,day:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday),minute:Number(p.hour)*60+Number(p.minute)+(d.getUTCSeconds()+d.getUTCMilliseconds()/1000)/60};}
+function validBreakRules(s){
+ const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
+ if(!s||!Array.isArray(s.breaks)||s.breaks.length>70)return false;
+ for(const b of s.breaks){
+  if(!b||Object.keys(b).some(k=>!['day','startMinute','endMinute','kind','mode'].includes(k))||!integer(b.day,0,6)||!integer(b.startMinute,s.startMinute,s.endMinute-1)||!integer(b.endMinute,b.startMinute+1,s.endMinute))return false;
+  // Old saved break windows retain their blocking behavior. New rules are explicit.
+  if((b.kind!==undefined||b.mode!==undefined)&&(!['meal','rest','other'].includes(b.kind)||!['pause','block'].includes(b.mode)))return false;
+ }
+ const sorted=[...s.breaks].sort((a,b)=>a.day-b.day||a.startMinute-b.startMinute);
+ return sorted.every((b,n)=>n===0||b.day!==sorted[n-1].day||b.startMinute>=sorted[n-1].endMinute);
+}
+function reservationPlan(terms,startValue){
+ const start=Date.parse(startValue),cleaning=terms?.required_duration_minutes;
+ if(!Number.isFinite(start)||!Number.isSafeInteger(cleaning)||cleaning<=0||cleaning>2880)return bad('duration_mismatch');
+ let end=start+cleaning*60000;const pauses=[];
+ if(terms.pricing_schema===2){
+  const s=terms.scheduling;
+  if(s?.timeZone!=='America/Los_Angeles'||!validBreakRules(s))return bad('invalid_break_rules');
+  const a=localParts(start,s.timeZone);
+  // A local date has one offset during the configured daytime working window.
+  // Resolve each wall-time independently and reject ambiguous/nonexistent times.
+  const wall=minute=>{const utc=Date.parse(a.date+'T00:00:00Z')+minute*60000;const matches=[7,8].map(h=>utc+h*3600000).filter(n=>{const p=localParts(n,s.timeZone);return p.date===a.date&&p.minute===minute;});return matches.length===1?matches[0]:NaN;};
+  for(const rule of s.breaks.filter(x=>x.day===a.day).sort((x,y)=>x.startMinute-y.startMinute)){
+   const x=wall(rule.startMinute),y=wall(rule.endMinute);
+   if(!Number.isFinite(x)||!Number.isFinite(y))return bad('invalid_break_rules');
+   if(start<y&&end>x){
+    if(rule.mode!=='pause'||start>=x)return bad('required_break');
+    const minutes=(y-x)/60000;end+=minutes*60000;
+    pauses.push({kind:rule.kind,start_at:new Date(x).toISOString(),end_at:new Date(y).toISOString(),minutes});
+   }
+  }
+ }
+ return {allowed:true,start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString(),cleaning_minutes:cleaning,break_minutes:pauses.reduce((n,b)=>n+b.minutes,0),elapsed_minutes:(end-start)/60000,breaks:pauses};
+}
+function travelFitsGap(s,startValue,endValue,minutes){
+ const a=localParts(Date.parse(startValue),s.timeZone),b=localParts(Date.parse(endValue),s.timeZone);
+ if(!a||!b||a.date!==b.date||!Number.isSafeInteger(minutes)||minutes<0)return false;
+ let cursor=Math.max(a.minute,s.startMinute);const end=Math.min(b.minute,s.endMinute);
+ if(minutes===0)return end>=cursor;
+ // One uninterrupted travel interval must fit outside all protected windows.
+ // Do not count a meal/rest break as travel or silently split a drive in two.
+ for(const rule of s.breaks.filter(x=>x.day===a.day).sort((x,y)=>x.startMinute-y.startMinute)){
+  if(rule.endMinute<=cursor||rule.startMinute>=end)continue;
+  if(rule.startMinute-cursor>=minutes)return true;
+  cursor=Math.max(cursor,rule.endMinute);
+ }
+ return end-cursor>=minutes;
+}
+module.exports={reservationPlan,validBreakRules,localParts,travelFitsGap};

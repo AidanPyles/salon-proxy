@@ -4,12 +4,14 @@ const {interpretApproval}=require('./cleaningApprovalEvidence');
 const {appointmentLabel,moneyLabel,durationLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
 const {checkBookingSlot,resolveLosAngelesTime}=require('./cleaningBookingRules');
+const {reservationPlan}=require('./cleaningReservation');
 function createChangeRepository(db){return {async action(salon,action,payload={},actor=null){const r=await db.rpc('cleaning_booking_change_action',{p_salon:salon,p_action:action,p_payload:payload,p_actor:actor});if(r.error)throw fail(/(?:CLEANING|INBOX)_[A-Z_]+/.exec(r.error.message||'')?.[0]||'CLEANING_CHANGE_UNAVAILABLE',409);return r.data;}};}
 function proposalText(change){
  const j=change.proposed,t=j.terms,i=t.inputs;
  if(change.kind==='cancel')return `ClearSunday Cleaning: Please confirm cancellation of your ${appointmentLabel(j.start_at)} cleaning. No cancellation fee will be charged. Do you approve this cancellation?`;
  const area=i.sizeSqFt??`${i.sizeRange.min}–${i.sizeRange.max}`;
- return `ClearSunday Cleaning: Proposed ${change.kind==='reschedule'?'appointment change':'updated cleaning'}: ${appointmentLabel(j.start_at)}, ${durationLabel(t.required_duration_minutes)}, ${moneyLabel(t.amount_cents)}. ${i.serviceCode==='deep'?'Deep':'Standard'}; ${i.frequencyCode.replaceAll('_',' ')}; ${area} sq ft; ${i.bedrooms} bedrooms; ${i.fullBathrooms} full/${i.halfBathrooms} half bathrooms. ${formatAddress(i.serviceAddress)}. Extras: ${i.extras.map(x=>x.replaceAll('_',' ')).join(', ')||'none'}. Your current booking stays unchanged until we verify the update. Do you approve these exact changes?`;
+ const plan=reservationPlan(t,j.start_at),pause=plan.allowed&&plan.break_minutes?` Reservation ends ${new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit'}).format(new Date(j.end_at))}, including ${plan.break_minutes} minutes of protected breaks.`:'';
+ return `ClearSunday Cleaning: Proposed ${change.kind==='reschedule'?'appointment change':'updated cleaning'}: ${appointmentLabel(j.start_at)}, ${durationLabel(t.required_duration_minutes)} cleaning, ${moneyLabel(t.amount_cents)}.${pause} ${i.serviceCode==='deep'?'Deep':'Standard'}; ${i.frequencyCode.replaceAll('_',' ')}; ${area} sq ft; ${i.bedrooms} bedrooms; ${i.fullBathrooms} full/${i.halfBathrooms} half bathrooms. ${formatAddress(i.serviceAddress)}. Extras: ${i.extras.map(x=>x.replaceAll('_',' ')).join(', ')||'none'}. Your current booking stays unchanged until we verify the update. Do you approve these exact changes?`;
 }
 function createBookingChanges({db,repository=createChangeRepository(db),pricing=createPricingRepository(db),serviceArea,availability,calendar,notifications,enabled=false,sendingEnabled=false,diagnostic=()=>{}}){
  const action=(s,a,p,actor)=>repository.action(s.salonId,a,p,actor);
@@ -36,7 +38,9 @@ function createBookingChanges({db,repository=createChangeRepository(db),pricing=
    if(p.start_at&&p.start_local)throw fail('CLEANING_INVALID_SLOT');
    const start=p.kind==='cancel'?b.start_at:p.start_local?resolveLosAngelesTime(p.start_local):p.start_at;
    if(!Number.isFinite(Date.parse(start)))throw fail('CLEANING_INVALID_SLOT');
-   const proposed={...b,terms,start_at:new Date(start).toISOString(),end_at:new Date(Date.parse(start)+terms.required_duration_minutes*60000).toISOString(),job_details:c.job_details};
+   const plan=p.kind==='cancel'?{allowed:true,end_at:b.end_at}:reservationPlan(terms,new Date(start).toISOString());
+   if(!plan.allowed)throw fail('CLEANING_CHANGE_AVAILABILITY_REQUIRED');
+   const proposed={...b,terms,start_at:new Date(start).toISOString(),end_at:plan.end_at,job_details:c.job_details};
    const body=proposalText({kind:p.kind,proposed});if(body.length>1500)throw fail('CLEANING_CHANGE_MESSAGE_TOO_LONG');
    return action(s,'prepare',{id:p.id,booking_id:b.id,kind:p.kind,expected_revision:p.expected_revision,proposed,version_id:versionId,valid_minutes:validMinutes,body},actor);
   }

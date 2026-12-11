@@ -33,7 +33,7 @@ function renderPresentation(q,slots,kind,clarification=false,clarificationQuesti
  const prefix=t.test_only?'TEST ONLY. ':'';
  const bathroom=t.pricing_schema===2?` Includes ${i.fullBathrooms!=null&&i.halfBathrooms!=null?`${i.fullBathrooms} full and ${i.halfBathrooms} half`:`${i.bathroomTotal} total`} bathrooms.`:'';
  const heading=kind==='quote'?`${prefix}Your ${scope} is ${moneyLabel(t.amount_cents)}${t.flat_rate?' for the agreed scope':` for ${durationLabel(t.required_duration_minutes)}`}.${bathroom}${extras}${address}`:
-  `${prefix}Available times: ${slots.map((s,n)=>`${n+1}) ${appointmentLabel(s.start_at)}`).join('; ')}.`;
+  `${prefix}Available times: ${slots.map((s,n)=>{const plan=require('./cleaningReservation').reservationPlan(t,s.start_at);const tail=plan.allowed&&plan.break_minutes?`–${new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit'}).format(new Date(s.end_at))} (includes protected breaks)`:'';return `${n+1}) ${appointmentLabel(s.start_at)}${tail}`;}).join('; ')}.`;
  // The full immutable quote snapshot is still stored for every presentation.
  // Do not repeat accepted terms on each slot clarification.
  if(clarification&&kind==='quote')return prefix+approvalQuestion(kind,slots,clarification,clarificationQuestion,promptIntent);
