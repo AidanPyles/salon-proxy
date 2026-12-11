@@ -43,7 +43,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
    const state=await action(s,'scope_get');
    if(requireAddress){
     const a=require('./cleaningAddress').addressStatus(state.input.serviceAddress);
-    if(!a.complete)return {status:'missing_information',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestion};
+    if(!a.complete)return {status:'owner_review',reason:'incomplete_service_address',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestionFor(state.input.serviceAddress)};
     if(!serviceArea||await serviceArea(s,a.address)!==true)return {status:'owner_review',reason:'service_area_unconfirmed'};
    }
    const q=await pricing.quote(s.salonId,{conversationId:s.conversationId,requestId:await evidence.quoteRequestId(s),input:state.input,expectedScopeRevision:input.scope_revision});return q.id?terms(q):q;
@@ -94,8 +94,9 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
  return {async execute(name,input){
   try{
    const r=await execute(name,input);
-   if(operations&&['owner_review','pricing_unconfigured','uncertain','conflict','unavailable'].includes(r?.status)){
-    const s=await scope(input),review=['owner_review','pricing_unconfigured'].includes(r.status);await operations.record(s,{kind:review?'owner_review':r.status==='uncertain'?'booking_uncertain':'booking_failed',code:review?'REVIEW_REQUIRED':r.status==='uncertain'?'OUTCOME_UNCERTAIN':'NO_AVAILABLE_SLOT',operation:input.approval_id||input.quote_id||await evidence.quoteRequestId(s)});
+   const addressMissing=r?.missing_fields?.includes('serviceAddress');
+   if(operations&&(addressMissing||['owner_review','pricing_unconfigured','uncertain','conflict','unavailable'].includes(r?.status))){
+    const s=await scope(input),review=addressMissing||['owner_review','pricing_unconfigured'].includes(r.status);await operations.record(s,{kind:review?'owner_review':r.status==='uncertain'?'booking_uncertain':'booking_failed',code:review?'REVIEW_REQUIRED':r.status==='uncertain'?'OUTCOME_UNCERTAIN':'NO_AVAILABLE_SLOT',operation:input.approval_id||input.quote_id||await evidence.quoteRequestId(s)});
    }return r;
   }catch(error){
    // Never retain provider bodies, customer text or model-supplied reason strings.

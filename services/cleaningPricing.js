@@ -49,7 +49,7 @@ function createPricingService({repository,allowProductionActivation=false,allowS
   if(action==='activate'){
    if(b.confirm!==true)throw fail('CLEANING_REVIEW_REQUIRED');
    if(v.policy.synthetic?!allowSynthetic:!allowProductionActivation)throw fail('CLEANING_ACTIVATION_DISABLED',503);
-   if(v.policy.schema===2&&(!v.policy.scheduling.availabilityConfirmed||!v.policy.scheduling.startDate||!v.policy.scheduling.durationsReviewed||!v.policy.scheduling.breaksConfirmed||!v.policy.coverage.boundariesConfirmed||v.policy.tax.status!=='not_required'))throw fail('CLEANING_BUSINESS_REVIEW_REQUIRED',409);
+   if(v.policy.schema===2&&(!v.policy.scheduling.availabilityConfirmed||!v.policy.scheduling.startDate||!v.policy.scheduling.durationsReviewed||!v.policy.scheduling.breaksConfirmed||!v.policy.coverage.boundariesConfirmed||v.policy.tax.status==='owner_review'))throw fail('CLEANING_BUSINESS_REVIEW_REQUIRED',409);
    return repository.action(salon,'activate',{version_id:v.id,expected_active:b.expected_active??null},actor);
   }throw fail('CLEANING_INVALID_ACTION');
  },async quote(salon,{conversationId,requestId,input,expectedScopeRevision}){

@@ -12,6 +12,6 @@ function moneyLabel(cents){return new Intl.NumberFormat('en-US',{style:'currency
 function paymentLabel(terms){
  const p=terms?.payment_terms;
  return p?.method==='manual_stripe_invoice'&&p.invoice_after==='confirmed_cleaning_completion'&&p.payment_due==='same_day'&&p.automatic_collection===false&&p.tracking==='stripe'
-  ?" We'll send a Stripe invoice after your cleaning is confirmed complete. Payment is due that day.":'';
+  ?" We'll send a Stripe invoice after your cleaning is confirmed complete. Payment is due that day."+(terms.tax_handling==='owner_managed_invoicing'?' Any applicable tax will be shown separately on your invoice.':''):'';
 }
 module.exports={TIME_ZONE,appointmentLabel,durationLabel,moneyLabel,paymentLabel};

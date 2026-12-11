@@ -9,7 +9,7 @@ function addressStatus(value){
  const missing=[];
  if(!result.line1||!/^\d+[A-Za-z-]*\s+\S/.test(result.line1)||/\bp\.?\s*o\.?\s*box\b/i.test(result.line1))missing.push('line1');
  // null explicitly means no unit. Missing is never silently interpreted as none.
- if(a.unit===undefined||result.unit===null&&a.unit!==null)missing.push('unit');
+ if(a.unit===undefined||a.unit!==null&&!result.unit)missing.push('unit');
  // Addresses appear in customer/staff SMS. Entry credentials belong only in
  // reviewed private instructions, never in an address or unit label.
  for(const k of ['line1','unit','city'])if(/\b(?:code|password|passcode|pin|combination)\b/i.test(result[k]||'')&&!missing.includes(k))missing.push(k);
@@ -19,6 +19,17 @@ function addressStatus(value){
  return {address:result,missing,complete:missing.length===0};
 }
 function normalizeAddress(value){const r=addressStatus(value);if(!r.complete)throw fail('CLEANING_ADDRESS_REQUIRED');return r.address;}
+// Eligibility under the owner's supplied mailing-city rule, not geocoding or
+// municipal-boundary verification. Travel/capacity are separate booking checks.
+function coverageStatus(value,coverage){
+ let result;try{result=addressStatus(value);}catch{return {eligible:false,reason:'conflicting_service_address'};}
+ if(!result.complete)return {eligible:false,reason:'incomplete_service_address',missing:result.missing};
+ if(!coverage?.boundariesConfirmed)return {eligible:false,reason:'service_area_unconfirmed'};
+ if(coverage.method!==undefined&&(coverage.method!=='mailing_city_state'||coverage.includeUnincorporated!==true||coverage.municipalBoundaryVerification!==false))return {eligible:false,reason:'service_area_unconfirmed'};
+ const a=result.address;
+ if(a.state!==coverage.state||!coverage.cities?.some(c=>typeof c==='string'&&c.trim().toLowerCase()===a.city.toLowerCase()))return {eligible:false,reason:'outside_service_cities'};
+ return {eligible:true,method:'supplied_mailing_city_state',geocoded:false};
+}
 function formatAddress(value){const a=normalizeAddress(value);return `${a.line1}${a.unit?', '+a.unit:''}, ${a.city}, ${a.state} ${a.postalCode}`;}
 function parseAddressReply(body){
  // Explicit, whole-message response to the missing-address prompt. Partial or
@@ -29,4 +40,4 @@ function parseAddressReply(body){
 }
 const addressQuestion='What\'s the cleaning address? Please use this format, including a unit or no unit: 123 Example St, no unit, Vista, CA 92084.';
 function addressQuestionFor(value){return /^\d{5}$/.test(value?.postalCode||'')?`I have ZIP ${value.postalCode}. What's the street address, unit (or no unit), city and state? For example: 123 Example St, no unit, Vista, CA.`:addressQuestion;}
-module.exports={addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor};
+module.exports={addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus};

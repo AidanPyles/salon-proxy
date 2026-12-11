@@ -40,9 +40,11 @@ function validateBusinessPolicy(p){
  if(s.startDate!==null&&(!/^\d{4}-\d{2}-\d{2}$/.test(s.startDate)||new Date(s.startDate+'T12:00Z').toISOString().slice(0,10)!==s.startDate))throw fail('CLEANING_INVALID_SCHEDULING');
  if(!require('./cleaningReservation').validBreakRules(s))throw fail('CLEANING_INVALID_SCHEDULING');
  if(!p.coverage||!Array.isArray(p.coverage.cities)||!p.coverage.cities.length||p.coverage.cities.some(c=>typeof c!=='string'||!c.trim())||p.coverage.state!=='CA'||typeof p.coverage.boundariesConfirmed!=='boolean')throw fail('CLEANING_INVALID_COVERAGE');
- if(!p.tax||!['owner_review','not_required'].includes(p.tax.status)||p.tax.rate!==null)throw fail('CLEANING_TAX_REVIEW_REQUIRED');
+ if(p.coverage.method!==undefined&&(p.coverage.method!=='mailing_city_state'||p.coverage.includeUnincorporated!==true||p.coverage.municipalBoundaryVerification!==false))throw fail('CLEANING_INVALID_COVERAGE');
+ if(!p.tax||!['owner_review','not_required','owner_managed_invoicing'].includes(p.tax.status)||p.tax.rate!==null)throw fail('CLEANING_TAX_REVIEW_REQUIRED');
  if(!p.rules||p.rules.bedroomSurchargeCents!==0||p.rules.extraPetFeeCents!==0||p.rules.otherSurcharges!==false||p.rules.partialHome!=='owner_review'||p.rules.futureRecurringBookingAuthorized!==false||p.rules.cancellationRescheduling!=='owner_review'||!Array.isArray(p.rules.reviewRequests)||!Array.isArray(p.rules.outOfScope))throw fail('CLEANING_INVALID_SCOPE_RULES');
  if(!['unfinished','manual_stripe_invoice_after_completion'].includes(p.rules.payments)||p.rules.cleanerNotifications!=='unfinished'||!Array.isArray(p.rules.exclusions)||typeof p.rules.priceTerms!=='string')throw fail('CLEANING_INVALID_SCOPE_RULES');
+ if(p.tax.status==='owner_managed_invoicing'&&p.rules?.payments!=='manual_stripe_invoice_after_completion')throw fail('CLEANING_MANUAL_INVOICE_REQUIRED');
  // Pending decisions are stored with the draft, never included in sellable extras.
  if(p.rules.pendingExtras!==undefined){
   if(!Array.isArray(p.rules.pendingExtras)||p.rules.pendingExtras.some(e=>!e||typeof e.code!=='string'||e.automaticQuotingEnabled!==false||e.priceCents!==null||!int(e.minutesPerBed,1,1440)||typeof e.durationConfirmed!=='boolean'||typeof e.scope!=='string'||!p.rules.reviewRequests.includes(e.code)||p.extras.some(x=>x.code===e.code)))throw fail('CLEANING_PENDING_EXTRA_NOT_APPROVED');
@@ -78,7 +80,7 @@ function evaluate(p,i,context={}){
  if(extras.some(e=>e.requiresEmptyRefrigerator)&&i.refrigeratorWillBeEmpty!==true)return missing(['refrigeratorWillBeEmpty']);
  if(!p.coverage.cities.some(c=>c.toLowerCase()===a.address.city.toLowerCase())||a.address.state!==p.coverage.state)return review('outside_service_cities');
  if(context.mode!=='preview'&&context.coverageVerified!==true)return review('service_area_unconfirmed');
- if(context.mode!=='preview'&&p.tax.status!=='not_required')return review('tax_configuration_required');
+ if(context.mode!=='preview'&&p.tax.status==='owner_review')return review('tax_configuration_required');
  const frequency=i.frequencyCode==='one_time'?null:p.discounts.find(d=>d.code===i.frequencyCode);if(i.frequencyCode!=='one_time'&&!frequency)return review('unsupported_frequency');
  const eligible=frequency?.serviceCodes.includes(service.code);
  if(eligible&&!int(context.completedVisits))return review('completed_visit_evidence_required');
@@ -92,7 +94,8 @@ function evaluate(p,i,context={}){
  const amount=discounted+extraCents,minutes=Math.ceil((tier.minutes+bathroomMinutes+extras.reduce((n,e)=>n+(e.minutes+(e.code==='change_bed_linens'?e.minutesPerBed*i.linenBedCount:0)),0))/p.roundMinutes)*p.roundMinutes;
  if(!int(amount)||!int(minutes,1,2880))throw fail('CLEANING_QUOTE_LIMIT');
  return {status:'quoted',currency:'USD',test_only:p.synthetic,amount_cents:amount,required_duration_minutes:minutes,duration_provisional:!p.scheduling.durationsReviewed,flat_rate:true,
-  buffer_before_minutes:p.bufferBeforeMinutes,buffer_after_minutes:p.bufferAfterMinutes,minimum_notice_minutes:p.minimumNoticeMinutes,scheduling:structuredClone(p.scheduling),tax_review_required:p.tax.status!=='not_required',
+  buffer_before_minutes:p.bufferBeforeMinutes,buffer_after_minutes:p.bufferAfterMinutes,minimum_notice_minutes:p.minimumNoticeMinutes,scheduling:structuredClone(p.scheduling),tax_review_required:p.tax.status==='owner_review',
+  ...(p.tax.status==='owner_managed_invoicing'?{tax_handling:'owner_managed_invoicing',amount_basis:'service_price'}:{}),
   service_name:service.name,service_scope:service.scope,exclusions:p.rules.exclusions,price_terms:p.rules.priceTerms,pricing_schema:2,size_range:range,
   payment_terms:p.rules.payments==='manual_stripe_invoice_after_completion'?{method:'manual_stripe_invoice',invoice_after:'confirmed_cleaning_completion',payment_due:'same_day',automatic_collection:false,tracking:'stripe'}:null,
   discount_evidence:{completed_visits:eligible?context.completedVisits:null,applied:!!discount,frequency:i.frequencyCode},

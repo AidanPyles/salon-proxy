@@ -5,6 +5,7 @@ function localParts(value,timeZone){const d=new Date(value);if(!Number.isFinite(
 function validBreakRules(s){
  const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
  if(!s||!Array.isArray(s.breaks)||s.breaks.length>70)return false;
+ if(s.mealPolicy!==undefined){const m=s.mealPolicy;if(!m||m.mode!=='between_jobs_with_in_job_fallback'||m.minutes!==30||m.latestStartAfterMinutes!==300||m.waiver!==false||s.breaks.length!==0||s.shortRestBreaks!=='included_in_cleaning_duration'||!integer(s.travelBaselineMinutes,0,240))return false;}
  for(const b of s.breaks){
   if(!b||Object.keys(b).some(k=>!['day','startMinute','endMinute','kind','mode'].includes(k))||!integer(b.day,0,6)||!integer(b.startMinute,s.startMinute,s.endMinute-1)||!integer(b.endMinute,b.startMinute+1,s.endMinute))return false;
   // Old saved break windows retain their blocking behavior. New rules are explicit.
@@ -21,6 +22,9 @@ function reservationPlan(terms,startValue){
   const s=terms.scheduling;
   if(s?.timeZone!=='America/Los_Angeles'||!validBreakRules(s))return bad('invalid_break_rules');
   const a=localParts(start,s.timeZone);
+  // Long single-house work protects a meal by the fifth-hour boundary. On
+  // two-house days, mealGapPlan below reserves the earlier between-job meal.
+  if(s.mealPolicy&&cleaning>s.mealPolicy.latestStartAfterMinutes){const x=start+s.mealPolicy.latestStartAfterMinutes*60000,y=x+s.mealPolicy.minutes*60000;end+=s.mealPolicy.minutes*60000;pauses.push({kind:'meal',start_at:new Date(x).toISOString(),end_at:new Date(y).toISOString(),minutes:s.mealPolicy.minutes});}
   // A local date has one offset during the configured daytime working window.
   // Resolve each wall-time independently and reject ambiguous/nonexistent times.
   const wall=minute=>{const utc=Date.parse(a.date+'T00:00:00Z')+minute*60000;const matches=[7,8].map(h=>utc+h*3600000).filter(n=>{const p=localParts(n,s.timeZone);return p.date===a.date&&p.minute===minute;});return matches.length===1?matches[0]:NaN;};
@@ -36,6 +40,26 @@ function reservationPlan(terms,startValue){
  }
  return {allowed:true,start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString(),cleaning_minutes:cleaning,break_minutes:pauses.reduce((n,b)=>n+b.minutes,0),elapsed_minutes:(end-start)/60000,breaks:pauses};
 }
+function mealGapPlan(s,first,second,travel){
+ if(!s.mealPolicy)return {allowed:true,meal_minutes:0};
+ if(!validBreakRules(s)||!Number.isSafeInteger(travel)||travel<0)return bad('scheduling_evidence_required');
+ const a=Date.parse(first.start_at),b=Date.parse(first.end_at),c=Date.parse(second.start_at),d=Date.parse(second.end_at);
+ if(![a,b,c,d].every(Number.isFinite)||b<=a||d<=c||c<b)return bad('travel_or_job_conflict');
+ const route=Math.max(s.travelBaselineMinutes,travel),deadline=a+s.mealPolicy.latestStartAfterMinutes*60000;
+ // Count elapsed day time conservatively, including gaps/travel, never assume
+ // a gap was a meal or that driving provides relief from duties.
+ if(d<=deadline)return {allowed:c-b>=route*60000,meal_minutes:0};
+ const prior=first.terms&&reservationPlan(first.terms,first.start_at);
+ const hadMeal=prior?.allowed&&Date.parse(prior.end_at)===b&&prior.breaks.some(x=>x.kind==='meal'&&x.minutes>=s.mealPolicy.minutes&&Date.parse(x.start_at)<=deadline);
+ if(hadMeal)return {allowed:c-b>=route*60000,meal_minutes:0};
+ if(b>deadline)return bad('meal_timing_review_required');
+ if(c-b<(route+s.mealPolicy.minutes)*60000)return bad('meal_and_travel_gap');
+ // Never silently shorten a previously offered/confirmed long second job by
+ // deleting its saved internal pause. Such a change needs owner revision.
+ const next=second.terms&&reservationPlan(second.terms,second.start_at);
+ if(next?.break_minutes)return bad('meal_plan_revision_required');
+ return {allowed:true,meal_minutes:s.mealPolicy.minutes,meal_start_at:first.end_at,meal_end_at:new Date(b+s.mealPolicy.minutes*60000).toISOString(),travel_minutes:route,travel_start_at:new Date(b+s.mealPolicy.minutes*60000).toISOString(),travel_end_at:new Date(b+(s.mealPolicy.minutes+route)*60000).toISOString()};
+}
 function travelFitsGap(s,startValue,endValue,minutes){
  const a=localParts(Date.parse(startValue),s.timeZone),b=localParts(Date.parse(endValue),s.timeZone);
  if(!a||!b||a.date!==b.date||!Number.isSafeInteger(minutes)||minutes<0)return false;
@@ -50,4 +74,4 @@ function travelFitsGap(s,startValue,endValue,minutes){
  }
  return end-cursor>=minutes;
 }
-module.exports={reservationPlan,validBreakRules,localParts,travelFitsGap};
+module.exports={reservationPlan,validBreakRules,localParts,travelFitsGap,mealGapPlan};
