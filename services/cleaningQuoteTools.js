@@ -35,7 +35,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
    // persisted customer turn, not authorize model-supplied arbitrary changes.
    const changes=await evidence.scopeChanges(s,input.changes);if(hash(changes)!==hash(input.changes))throw fail('CLEANING_SCOPE_EVIDENCE_REQUIRED',403);
    const prior=await action(s,'scope_get');if(prior.revision!==input.scope_revision)throw fail('CLEANING_STALE_SCOPE');
-   if(!changes||Object.keys(changes).some(k=>!['serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'].includes(k)))throw fail('CLEANING_INVALID_INPUT');
+   if(!changes||Object.keys(changes).some(k=>!['serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'].includes(k)))throw fail('CLEANING_INVALID_INPUT');
    if(changes.serviceAddress!==undefined)require('./cleaningAddress').normalizeAddress(changes.serviceAddress);
    const state=await action(s,'scope',{expected_revision:prior.revision,input:require('./cleaningCustomerAnswers').mergeScopeInput(prior.input,changes)});return {status:'updated',scope_revision:state.revision};
   }

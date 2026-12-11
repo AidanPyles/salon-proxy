@@ -3,7 +3,13 @@
 function responsePlan(name,r,input,prior={},label=x=>x){
  if(name==='request_owner_review'&&r.review_id)return {body:label('Our team has your request. Your appointment isn\'t confirmed yet.')};
  if(r.status==='confirmed'&&r.appointment_id)return {body:label('Booking confirmed.')};
- if(['uncertain','conflict','unavailable','owner_review','pricing_unconfigured','missing_information'].includes(r.status))return {body:label(r.clarification_question||({uncertain:'I couldn\'t confirm whether your booking went through. Please wait while our team checks before trying again.',conflict:'That time was just taken. Would you like to see other times?',unavailable:'I couldn\'t find an available time. Would you like help from our team?',owner_review:'Our team needs to check this before we can continue.',pricing_unconfigured:'Our team needs to help with this quote.'}[r.status]||'I need a little more detail before I can give you a quote.'))};
+ if(['uncertain','conflict','unavailable','owner_review','pricing_unconfigured','missing_information'].includes(r.status)){
+  const body=r.clarification_question||({uncertain:'Your appointment isn\'t confirmed. Our team needs to check whether the booking went through. Please don\'t submit another booking request.',conflict:'That time was just taken; your appointment isn\'t confirmed. Would you like to see other times?',unavailable:'I couldn\'t find an available time; your appointment isn\'t confirmed. Would you like help from our team?',owner_review:'Your appointment isn\'t confirmed. Our team needs to review your request.',pricing_unconfigured:'Your appointment isn\'t confirmed. Our team needs to review your quote.'}[r.status]||'I need a little more detail before I can give you a quote.');
+  // A change request does not invalidate an existing confirmed appointment.
+  // Missing-information questions are still ordinary conversation, not failures.
+  const needsNotice=['uncertain','conflict','unavailable','owner_review','pricing_unconfigured'].includes(r.status)&&r.reason!=='existing_booking_change'&&!/appointment (?:isn't|is not) confirmed/i.test(body);
+  return {body:label(needsNotice?"Your appointment isn't confirmed. "+body:body)};
+ }
  if(name==='get_lead_context'&&r.missing_fields?.length)return {body:label(r.clarification_question)};
  if(name==='calculate_cleaning_quote'&&r.status==='quoted')return {kind:'quote',quoteId:r.quote_id,slotIds:[]};
  if(name==='check_cleaning_availability'&&r.status==='available')return {kind:'booking',quoteId:r.quote_id,slotIds:r.slots.map(s=>s.slot_id)};

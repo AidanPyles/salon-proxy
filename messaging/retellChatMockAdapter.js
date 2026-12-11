@@ -80,7 +80,7 @@ function createMockChatAdapter({ enabled = false, repository, controlRepository,
         const created = await transport.createChat({ agent_id: prepared.agent_id, agent_version: prepared.agent_version,
           metadata: { inbox_session_id: prepared.session_id },
           retell_llm_dynamic_variables: { coordinator_context: JSON.stringify(context), coordinator_session_key: capability, coordinator_generation: String(current.generation),
-            coordinator_handling: current.mode, coordinator_suppressed: String(current.suppressed || !current.consent_verified) } });
+            coordinator_handling: current.mode, coordinator_suppressed: String(current.suppressed || !current.consent_verified) } }, {salonId,conversationId,operation:prepared.session_id});
         if (!created || created.chat_type !== 'api_chat' || created.agent_id !== prepared.agent_id || typeof created.chat_id !== 'string') throw fail('INBOX_CHAT_INVALID_RESPONSE');
         stage='session_persistence';
         return await repository.action(salonId, conversationId, 'ready', { session_id: prepared.session_id, chat_id: created.chat_id });
@@ -101,7 +101,7 @@ function createMockChatAdapter({ enabled = false, repository, controlRepository,
       if(!turn.claimed)return turn;
       let stage='retell_completion';
       try{
-        const response=await transport.createChatCompletion({chat_id:turn.chat_id,content:turn.content});
+        const response=await transport.createChatCompletion({chat_id:turn.chat_id,content:turn.content},{salonId,conversationId,operation:turn.turn_id});
         stage='completion_validation';
         if(!Array.isArray(response?.messages))throw fail('INBOX_CHAT_INVALID_RESPONSE');
         const body=response.messages.filter(m=>m.role==='agent').map(m=>{if(typeof m.content!=='string')throw fail('INBOX_CHAT_INVALID_RESPONSE');return m.content;}).join('\n').trim();
@@ -123,7 +123,7 @@ function createMockChatAdapter({ enabled = false, repository, controlRepository,
       let stage='retell_completion';
       try {
         // User content is from the persisted inbound row, never a supplied transcript.
-        const response = await transport.createChatCompletion({ chat_id: turn.chat_id, content: minimizeText(turn.content) });
+        const response = await transport.createChatCompletion({ chat_id: turn.chat_id, content: minimizeText(turn.content) },{salonId,conversationId,operation:turn.turn_id});
         stage='completion_validation';
         if (!response || !Array.isArray(response.messages)) throw fail('INBOX_CHAT_INVALID_RESPONSE');
         const text = response.messages.filter(m => m.role === 'agent').map(m => {

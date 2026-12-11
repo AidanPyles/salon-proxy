@@ -6,11 +6,16 @@ function createStaffRepository(db){return {async action(salon,action,payload={},
 const clean=(s,max)=>{if(typeof s!=='string'||!s.trim()||s.length>max||/[\x00-\x1f]/.test(s))throw fail('CLEANING_JOB_DETAILS_REQUIRED');return s.trim();};
 function notificationBody(kind,job){
  const i=job.terms?.inputs,a=i?.serviceAddress;
- if(!['confirmed','cancelled','rescheduled','changed'].includes(kind)||!['standard','deep'].includes(i?.serviceCode)||!a||!Number.isInteger(i.bedrooms)||!Number.isInteger(i.fullBathrooms)||!Number.isInteger(i.halfBathrooms)||!job.terms.required_duration_minutes)throw fail('CLEANING_JOB_DETAILS_REQUIRED');
+ if(!['confirmed','cancelled','rescheduled','changed'].includes(kind)||!['standard','deep'].includes(i?.serviceCode)||!a||!job.terms.required_duration_minutes)throw fail('CLEANING_JOB_DETAILS_REQUIRED');
  const size=i.sizeSqFt||i.sizeRange&&`${i.sizeRange.min}-${i.sizeRange.max}`;if(!size)throw fail('CLEANING_JOB_DETAILS_REQUIRED');
+ const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=100;
+ if(!(count(i.bedrooms)||i.bedroomRange&&count(i.bedroomRange.min)&&(i.bedroomRange.max===null||count(i.bedroomRange.max)&&i.bedroomRange.max>=i.bedroomRange.min))||!(count(i.fullBathrooms)&&count(i.halfBathrooms)||count(i.bathroomTotal*2)))throw fail('CLEANING_JOB_DETAILS_REQUIRED');
+ if(job.terms.breakdown?.extras?.some(e=>e.code==='change_bed_linens')&&(!count(i.linenBedCount)||i.linenBedCount<1||i.cleanLinensProvided!==true))throw fail('CLEANING_JOB_DETAILS_REQUIRED');
  const label={confirmed:'Cleaning job confirmed',cancelled:'Cleaning job cancelled',rescheduled:'Cleaning job rescheduled',changed:'Cleaning job updated'}[kind];
- const extras=(job.terms.breakdown?.extras||[]).map(e=>({inside_oven:'inside oven',inside_refrigerator:'inside emptied refrigerator'}[e.code]||clean(e.code,60))).join(', ')||'none';
- const body=`ClearSunday Cleaning: ${label}. ${clean(job.firstName,60)}. ${appointmentLabel(job.start_at)}. ${formatAddress(a)}. ${i.serviceCode==='deep'?'Deep':'Standard'}; ${size} sq ft; ${i.bedrooms} bedrooms; ${i.fullBathrooms} full / ${i.halfBathrooms} half baths. Estimated ${durationLabel(job.terms.required_duration_minutes)}. Extras: ${extras}. Access/pets: ${job.instructions?clean(job.instructions,500):'not supplied'}. Informational update; no acceptance needed.`;
+ const extras=(job.terms.breakdown?.extras||[]).map(e=>({inside_oven:'inside oven',inside_refrigerator:'inside emptied refrigerator',change_bed_linens:`change linens on ${i.linenBedCount} beds (customer linens; no laundry)`}[e.code]||clean(e.code,60))).join(', ')||'none';
+ // Free-form instructions can contain an unlabeled door/gate code. Do not rely
+ // on a regex to keep secrets out of lock-screen SMS previews.
+ const body=`ClearSunday Cleaning: ${label}. ${clean(job.firstName,60)}. ${appointmentLabel(job.start_at)}. ${formatAddress(a)}. ${i.serviceCode==='deep'?'Deep':'Standard'}; ${size} sq ft; ${i.bedrooms??`${i.bedroomRange?.min}${i.bedroomRange?.max===null?'+':'-'+i.bedroomRange?.max}`} bedrooms; ${i.fullBathrooms!=null&&i.halfBathrooms!=null?`${i.fullBathrooms} full / ${i.halfBathrooms} half`:`${i.bathroomTotal} total`} baths. Estimated ${durationLabel(job.terms.required_duration_minutes)}. Extras: ${extras}. Access/pets: ${job.instructions?'see private calendar job details':'not supplied'}. Informational update; no acceptance needed.`;
  if(body.length>1600)throw fail('CLEANING_JOB_MESSAGE_TOO_LONG');return body;
 }
 function createJobNotifications({repository,loadJob,verifyCalendar,transport,enabled=false,recordDiagnostic=()=>{}}){
@@ -18,14 +23,15 @@ function createJobNotifications({repository,loadJob,verifyCalendar,transport,ena
   // Both ports are server-owned. Never accept a model/browser's event, recipient,
   // booking terms, verified boolean or assignment as evidence.
   const job=await loadJob(salonId,bookingId);
-  if(!job||job.salon_id!==salonId||job.id!==bookingId||job.status!=='confirmed'||!job.provider_reference)throw fail('CLEANING_VERIFIED_BOOKING_REQUIRED');
+  if(!job||job.salon_id!==salonId||job.id!==bookingId||job.status!==(kind==='cancelled'?'cancelled':'confirmed')||!job.provider_reference)throw fail('CLEANING_VERIFIED_BOOKING_REQUIRED');
   const e=await verifyCalendar(job,kind);
   if(!e||e.verified!==true||e.event_id!==job.provider_reference||e.operation_id!==job.operation_id||e.salon_id!==salonId||!e.calendar_id||!e.updated_at||!Number.isFinite(Date.parse(e.updated_at))||e.status!==(kind==='cancelled'?'cancelled':'confirmed'))throw fail('CLEANING_CALENDAR_EVIDENCE_REQUIRED');
   // The verifier returns the persisted current job snapshot only after matching
   // event private operation/tenant fields, calendar ID, time and duration.
   if(kind!=='cancelled'&&(Date.parse(e.start_at)!==Date.parse(job.start_at)||Date.parse(e.end_at)!==Date.parse(job.end_at)))throw fail('CLEANING_CALENDAR_EVIDENCE_REQUIRED');
-  const body=notificationBody(kind,job),revision=hash({kind,body,event:job.provider_reference,providerUpdatedAt:e.updated_at});
-  return repository.action(salonId,'enqueue',{booking_id:bookingId,kind,revision,body,evidence:{content_hash:hash({firstName:job.firstName,terms:job.terms,start:job.start_at,end:job.end_at,instructions:job.instructions||''}),verified:true,event_id:e.event_id,calendar_id:e.calendar_id,operation_id:e.operation_id,updated_at:e.updated_at}});
+  const contentHash=hash({firstName:job.firstName,terms:job.terms,start:job.start_at,end:job.end_at,instructions:job.instructions||''});
+  const body=notificationBody(kind,job),revision=hash({kind,body,contentHash,event:job.provider_reference,providerUpdatedAt:e.updated_at});
+  return repository.action(salonId,'enqueue',{booking_id:bookingId,kind,revision,body,evidence:{content_hash:contentHash,verified:true,event_id:e.event_id,calendar_id:e.calendar_id,operation_id:e.operation_id,updated_at:e.updated_at}});
  },async dispatchOne(salonId,id){
   if(!enabled||!transport)throw fail('CLEANING_STAFF_DISPATCH_DISABLED',503);
   const n=await repository.action(salonId,'claim',{id});if(!n.claimed)return n;

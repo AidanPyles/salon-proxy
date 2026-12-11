@@ -32,6 +32,8 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   // Resolve the actual customer message, not an LLM assertion or transcript.
   if(name==='get_lead_context'){
    await services.execute(name,input);
+   const current=await ctx(s);
+   if(current.owner_change_requested){const result={status:'owner_review',reason:'existing_booking_change',missing_fields:[],clarification_question:'Our team has your change request. Your current booking stays unchanged until we confirm the update.'};await operations.savePlan(s,{body:result.clarification_question});return result;}
    // The durable RPC interprets only this authorized turn's actual inbound text.
    await operations.action(s,'begin_visit',{generation:s.generation});
    try{await collectAddress(s);}catch(error){

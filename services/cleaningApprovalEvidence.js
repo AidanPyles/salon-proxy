@@ -28,10 +28,10 @@ function renderPresentation(q,slots,kind,clarification=false,clarificationQuesti
  const frequency=['one_time','once'].includes(i.frequencyCode)?'one-time':readable(i.frequencyCode);
  const size=i.sizeSqFt!=null?i.sizeSqFt.toLocaleString('en-US'):t.size_range?`${t.size_range.min.toLocaleString('en-US')}-${t.size_range.max.toLocaleString('en-US')}`:'';
  const scope=`${frequency} ${t.service_name||readable(i.serviceCode)} for ${size} sq ft`;
- const extras=i.extras.length?` Includes ${i.extras.map(readable).join(', ')}.`:' No extras included.';
+ const extras=i.extras.length?` Includes ${i.extras.map(code=>code==='change_bed_linens'?`linen changes for ${i.linenBedCount} beds (${moneyLabel(t.breakdown.extras.find(e=>e.code===code).amount_cents)} total; customer supplies clean linens; no laundry)`:readable(code)).join(', ')}.`:' No extras included.';
  const address=i.serviceAddress?` Address: ${require('./cleaningAddress').formatAddress(i.serviceAddress)}.`:'';
  const prefix=t.test_only?'TEST ONLY. ':'';
- const bathroom=t.pricing_schema===2?` Includes ${i.fullBathrooms} full and ${i.halfBathrooms} half bathrooms.`:'';
+ const bathroom=t.pricing_schema===2?` Includes ${i.fullBathrooms!=null&&i.halfBathrooms!=null?`${i.fullBathrooms} full and ${i.halfBathrooms} half`:`${i.bathroomTotal} total`} bathrooms.`:'';
  const heading=kind==='quote'?`${prefix}Your ${scope} is ${moneyLabel(t.amount_cents)}${t.flat_rate?' for the agreed scope':` for ${durationLabel(t.required_duration_minutes)}`}.${bathroom}${extras}${address}`:
   `${prefix}Available times: ${slots.map((s,n)=>`${n+1}) ${appointmentLabel(s.start_at)}`).join('; ')}.`;
  // The full immutable quote snapshot is still stored for every presentation.

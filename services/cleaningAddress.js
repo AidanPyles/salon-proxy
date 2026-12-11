@@ -10,6 +10,9 @@ function addressStatus(value){
  if(!result.line1||!/^\d+[A-Za-z-]*\s+\S/.test(result.line1)||/\bp\.?\s*o\.?\s*box\b/i.test(result.line1))missing.push('line1');
  // null explicitly means no unit. Missing is never silently interpreted as none.
  if(a.unit===undefined||result.unit===null&&a.unit!==null)missing.push('unit');
+ // Addresses appear in customer/staff SMS. Entry credentials belong only in
+ // reviewed private instructions, never in an address or unit label.
+ for(const k of ['line1','unit','city'])if(/\b(?:code|password|passcode|pin|combination)\b/i.test(result[k]||'')&&!missing.includes(k))missing.push(k);
  if(!result.city)missing.push('city');
  if(!/^[A-Z]{2}$/.test(result.state||''))missing.push('state');
  if(!/^\d{5}(?:-\d{4})?$/.test(result.postalCode||''))missing.push('postalCode');
@@ -25,4 +28,5 @@ function parseAddressReply(body){
  try{return normalizeAddress({line1:m[1],unit:/^(none|no unit)$/i.test(m[2])?null:m[2],city:m[3],state:m[4],postalCode:m[5]});}catch{return null;}
 }
 const addressQuestion='What\'s the cleaning address? Please use this format, including a unit or no unit: 123 Example St, no unit, Vista, CA 92084.';
-module.exports={addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion};
+function addressQuestionFor(value){return /^\d{5}$/.test(value?.postalCode||'')?`I have ZIP ${value.postalCode}. What's the street address, unit (or no unit), city and state? For example: 123 Example St, no unit, Vista, CA.`:addressQuestion;}
+module.exports={addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor};
