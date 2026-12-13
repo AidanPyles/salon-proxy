@@ -62,6 +62,12 @@ if(cleaningConnections.enabled){const timer=setInterval(()=>cleaningConnections.
 app.use(require('./routes/cleaningOperations').createCleaningOperationsRouter({supabase,operations:cleaningCustomerRuntime.operations,enabledSalonIds:controlledSalonIds}));
 
 const controlledRepository = createRepository(supabase);
+// Record START through the existing signed inbound path before the legacy router.
+// No provider send. Database usage/recipient gates also apply to evidence claims.
+app.use(require('./messaging/hostedReconsent').createHostedReconsent({supabase,repository:controlledRepository,
+ salonId:cleaningConnections.salon,enabled:process.env.INBOX_PROVIDER_EVIDENCE_ENABLED==='true',twilioClient,
+ security:createSecurity({supabase,authToken:process.env.TWILIO_AUTH_TOKEN,accountSid:process.env.TWILIO_ACCOUNT_SID,publicBaseUrl:PUBLIC_BASE_URL}),
+ recordDiagnostic:event=>console.error(JSON.stringify(event))}).router);
 const { createTwilioAdapter, createRetellTransport, createBookingEvidenceBridge } = require('./messaging/providerAdapters');
 const { createControlledRuntime } = require('./messaging/controlledRuntime');
 const runtimeEnabled = process.env.INBOX_PROVIDER_RUNTIME_ENABLED === 'true';
