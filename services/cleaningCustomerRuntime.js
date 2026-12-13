@@ -9,10 +9,11 @@ const {createCleaningOperations}=require('./cleaningOperations');
 const {responsePlan}=require('./cleaningResponsePlan');
 const {appointmentLabel,durationLabel,moneyLabel,paymentLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
-function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{}}){
+function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{},waitlistRepository,operatingMode=async()=>'booking'}){
  const repository=createPricingRepository(supabase),chat=createChatRepository(supabase),operations=createCleaningOperations(supabase);
  const pricing=createPricingService({repository,allowSynthetic,quoteContext:async(salonId,{conversationId,input})=>({coverageVerified:typeof serviceArea==='function'&&await serviceArea({salonId,conversationId},input.serviceAddress)===true,completedVisits:(await operations.action({salonId,conversationId},'visit_count')).completed_visits})}),authorize=createPricingSessionAuthorizer(chat);
- const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository});
+ const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository,render:async(...args)=>(await operatingMode())==='waitlist'?require('./cleaningWaitlistAi').renderWaitlistQuote(...args):renderPresentation(...args)});
+ const waitlist=waitlistRepository&&require('./cleaningWaitlistAi').createWaitlistAi({repository:waitlistRepository,approval,operations});
  const gate=()=>{if(!enabled)throw fail('CLEANING_TOOLS_DISABLED',503);};
  const ctx=s=>operations.context(s);
  const parseChanges=require('./cleaningCustomerAnswers').parseCustomerAnswers;
@@ -44,6 +45,13 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    }
   }
   let result;try{
+   const mode=await operatingMode();
+   if(mode==='waitlist'&&['book_cleaning','record_cleaning_approval'].includes(name))throw fail('CLEANING_WAITLIST_ONLY',409);
+   if(mode==='waitlist'&&name==='check_cleaning_availability'){
+    if(!waitlist)throw fail('CLEANING_WAITLIST_UNAVAILABLE');
+    const q=await repository.action(s.salonId,'quote',{conversation_id:s.conversationId,quote_id:input.quote_id});
+    result=await waitlist.respond(s,q);
+   }else
    if(name==='book_cleaning'){
     // Reuse the same durable mutation lease/tool receipt as the phone launcher.
     // Per-call closure carries only the already-authenticated input; no new chat
@@ -56,6 +64,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    if(error.code!=='GOOGLE_RECONNECT_REQUIRED')throw error;
    result={status:'owner_review',reason:'google_reconnect_required',clarification_question:'I can\'t check the calendar right now. Our team needs to help; your appointment isn\'t confirmed yet.'};
   }
+  result.operating_mode=await operatingMode();
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
   const context=await ctx(s);
   let prior=await operations.getPlan(s,context.turn_id)||{};
@@ -77,6 +86,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(!plan)throw fail('CLEANING_RESPONSE_REQUIRED',409);
   if(plan.kind)return approval.present(s,{...plan,operationId:turnId});
   if(typeof plan.body!=='string'||!plan.body.trim()||plan.body.length>1600)throw fail('CLEANING_RESPONSE_REQUIRED',409);
+  if(plan.waitlist)return waitlist.finish(s,{session_id:sessionId,turn_id:turnId,body:plan.body});
   return chat.action(salonId,conversationId,'turn_finish',{session_id:sessionId,turn_id:turnId,body:plan.body});
  },booking:{mode:'mock',readState:async()=>({status:'pending'}),authorize:async()=>({allowed:false}),book:async()=>{throw fail('CLEANING_PRODUCTION_BOOKING_BLOCKED',503);}},
  status:{enabled,productionBooking:enabled&&bookingEnabled,customerConsent:'review_required'}};

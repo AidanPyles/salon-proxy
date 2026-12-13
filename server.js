@@ -52,6 +52,7 @@ app.use(createCleaningPricingRouter({supabase,service:cleaningPricing,databasePr
 const cleaningConnections=require('./services/cleaningConnections').createCleaningConnections({supabase,twilioClient,recordDiagnostic:event=>console.error(JSON.stringify(event))});
 const staffRepository=cleaningConnections.staffRepository,staffNotifications=cleaningConnections.staffNotifications,cleaningCustomerRuntime=cleaningConnections.customerRuntime;
 app.use('/internal/cleaning',cleaningConnections.router);
+app.use(require('./routes/cleaningWaitlist').createWaitlistRouter({supabase,repository:cleaningConnections.waitlistRepository,enabledSalonIds:(process.env.CLEANING_SETTINGS_SALON_IDS||'').split(',').filter(Boolean)}));
 app.use(require('./routes/cleaningStaffStatus').createStaffStatusRouter({repository:staffRepository,notifications:staffNotifications,enabledSalonIds:cleaningConnections.staffSalonIds,verifyProviderMessage:cleaningConnections.staffVerifier,
  security:createSecurity({supabase,authToken:process.env.TWILIO_AUTH_TOKEN,accountSid:process.env.TWILIO_ACCOUNT_SID,publicBaseUrl:PUBLIC_BASE_URL})}));
 app.use('/cleaning-tools',require('./routes/cleaningQuoteTools').createCleaningQuoteToolsRouter({enabled:cleaningConnections.toolsEnabled,tools:cleaningCustomerRuntime,

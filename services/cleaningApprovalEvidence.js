@@ -12,7 +12,7 @@ const QUESTIONS={quote:'Do you accept this quote?',book:'Which slot may I book?'
 function presentationIntent(p){
  const body=typeof p.body==='string'?p.body.trim():'';
  const ends=items=>items.some(s=>body===s||body.endsWith(' '+s));
- if(p.kind==='quote'&&ends([QUESTIONS.quote,'Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
+ if(p.kind==='quote'&&ends([QUESTIONS.quote,'Would you be interested in booking at this price when appointments return?','Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
  if(p.kind==='booking'&&ends([QUESTIONS.book,'Which option do you approve for booking?',QUESTIONS.confirm,'Please choose one slot to book.']))return 'authorize';
  if(p.kind==='booking'&&ends([QUESTIONS.prefer,'Which slot?','Please choose one.']))return 'preference';
  return 'unknown';
@@ -111,7 +111,7 @@ function createCustomerApprovalEvidence({repository,pricingRepository,render=ren
    if(typeof operationId!=='string'||!['quote','booking'].includes(kind)||!Array.isArray(slotIds)||new Set(slotIds).size!==slotIds.length||slotIds.length>10)throw fail('CLEANING_INVALID_PRESENTATION');
    const args={conversation_id:s.conversationId,quote_id:quoteId};const q=await pricingRepository.action(s.salonId,'quote',args);
    const slots=await Promise.all(slotIds.map(slot_id=>pricingRepository.action(s.salonId,'slot',{...args,slot_id})));
-   const body=render(q,slots,kind,clarification,clarificationQuestion,promptIntent);
+   const body=await render(q,slots,kind,clarification,clarificationQuestion,promptIntent);
    const p=await repository.action(s,'present',{quote_id:q.id,quote_snapshot:snapshot(q),slots:slots.map(slotSnapshot),kind,operation:operationId,body});
    return {presentation_id:p.id,operation:operationId,body}; // Already queued through controlled outbox. Do NOT send a second LLM paraphrase.
   },
