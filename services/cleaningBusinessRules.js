@@ -3,8 +3,8 @@
 const fail=code=>Object.assign(Error(code),{code,status:422});
 const int=(v,min=0,max=1000000)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const review=reason=>({status:'owner_review',reason});
-const questions={serviceCode:'Would you like standard or deep cleaning?',sizeSqFt:'Which size range covers the entire interior being cleaned?',bedrooms:'How many bedrooms are being cleaned?',fullBathrooms:'How many full bathrooms are there?',halfBathrooms:'How many half bathrooms are there?',condition:'Is there any substantial buildup or unusual condition we should know about?',wholeHome:'Does this cover the entire interior of the home?',extras:'Would you like oven cleaning, emptied refrigerator cleaning, or clean bed linens changed?',frequencyCode:'Would you like one-time, weekly, every two weeks, or every four weeks cleaning?',bathroomCounts:'How many full and half bathrooms are there?',linenBedCount:'How many beds need clean linens?',cleanLinensProvided:'Will you provide clean linens? No washing, drying or folding is included.',conditionAndScope:'Is there substantial buildup, and are we cleaning the whole interior?',linenDetails:'How many beds need changing, and will you provide clean linens? No laundry is included.',refrigeratorWillBeEmpty:'Will the refrigerator be emptied before the cleaning?',serviceAddress:require('./cleaningAddress').addressQuestion};
-function missing(fields,input){return {status:'missing_information',missing_fields:fields,clarification_question:fields.includes('condition')&&fields.includes('wholeHome')?questions.conditionAndScope:fields.includes('fullBathrooms')&&fields.includes('halfBathrooms')?questions.bathroomCounts:fields.includes('linenBedCount')&&fields.includes('cleanLinensProvided')?questions.linenDetails:fields[0]==='serviceAddress'?require('./cleaningAddress').addressQuestionFor(input?.serviceAddress):questions[fields[0]]};}
+const questions={serviceCode:'Would you like standard or deep cleaning?',sizeSqFt:'Which size range covers the entire interior being cleaned?',bedrooms:'How many bedrooms are being cleaned?',fullBathrooms:'How many full bathrooms are there?',halfBathrooms:'How many half bathrooms are there?',condition:'Is there anything that might need extra attention, like built-up grease, soap scum, or heavy dust?',wholeHome:'Does this cover the entire interior of the home?',extras:'Would you like oven cleaning, emptied refrigerator cleaning, or clean bed linens changed?',frequencyCode:'Would you like one-time, weekly, every two weeks, or every four weeks cleaning?',bathroomCounts:'How many full and half bathrooms are there?',linenBedCount:'How many beds need clean linens?',cleanLinensProvided:'Will you provide clean linens? No washing, drying or folding is included.',conditionAndScope:'Is there substantial buildup, and are we cleaning the whole interior?',linenDetails:'How many beds need changing, and will you provide clean linens? No laundry is included.',refrigeratorWillBeEmpty:'Will the refrigerator be emptied before the cleaning?',serviceAddress:require('./cleaningAddress').addressQuestion};
+function missing(fields,input){return {status:'missing_information',missing_fields:fields,clarification_question:fields.includes('fullBathrooms')&&fields.includes('halfBathrooms')?questions.bathroomCounts:fields.includes('linenBedCount')&&fields.includes('cleanLinensProvided')?questions.linenDetails:fields[0]==='serviceAddress'?require('./cleaningAddress').addressQuestionFor(input?.serviceAddress):questions[fields[0]]};}
 function leadInputs(lead){
  const input={...lead.quoteInputs},answers=lead.answers||{};
  for(const key of ['serviceCode','sizeSqFt','bedrooms','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'])if(input[key]==null&&answers[key]!=null)input[key]=structuredClone(answers[key]);
@@ -24,6 +24,7 @@ function leadInputs(lead){
  if(input.bedrooms==null&&lead.ranges?.bedrooms)input.bedroomRange={min:lead.ranges.bedrooms.min,max:lead.ranges.bedrooms.max};
  // Preserve total bathroom units; pricing/time depend on excess units, not an invented breakdown.
  if(input.bathroomTotal==null&&answers.bathrooms!=null)input.bathroomTotal=answers.bathrooms;
+ if(input.wholeHome==null)input.wholeHome=true; // Owner-approved default; explicit partial-home requests still review.
  return input;
 }
 function validateBusinessPolicy(p){
@@ -70,7 +71,7 @@ function evaluate(p,i,context={}){
  if(split&&i.bathroomTotal!=null&&i.bathroomTotal!==i.fullBathrooms+i.halfBathrooms/2)throw fail('CLEANING_CONFLICTING_BATHROOM_COUNT');
  const totalBaths=split?i.fullBathrooms+i.halfBathrooms/2:i.bathroomTotal;
  if(totalBaths==null){if(i.fullBathrooms==null)absent.push('fullBathrooms');if(i.halfBathrooms==null)absent.push('halfBathrooms');}
- if(i.condition==null)absent.push('condition');if(i.wholeHome==null)absent.push('wholeHome');else if(typeof i.wholeHome!=='boolean')throw fail('CLEANING_INVALID_INPUT');
+ if(i.condition==null)absent.push('condition');if(i.wholeHome!=null&&typeof i.wholeHome!=='boolean')throw fail('CLEANING_INVALID_INPUT');
  if(i.extras==null)absent.push('extras');else if(!Array.isArray(i.extras)||new Set(i.extras).size!==i.extras.length||i.extras.length>30)throw fail('CLEANING_INVALID_EXTRAS');
  if(!i.frequencyCode)absent.push('frequencyCode');
  const a=require('./cleaningAddress').addressStatus(i.serviceAddress);if(!a.complete)absent.push('serviceAddress');

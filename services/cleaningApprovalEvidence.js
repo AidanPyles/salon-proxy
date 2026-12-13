@@ -27,7 +27,7 @@ function renderPresentation(q,slots,kind,clarification=false,clarificationQuesti
  const i=t.inputs,readable=s=>s.replaceAll('_',' ');
  const frequency=['one_time','once'].includes(i.frequencyCode)?'one-time':readable(i.frequencyCode);
  const size=i.sizeSqFt!=null?i.sizeSqFt.toLocaleString('en-US'):t.size_range?`${t.size_range.min.toLocaleString('en-US')}-${t.size_range.max.toLocaleString('en-US')}`:'';
- const scope=`${frequency} ${t.service_name||readable(i.serviceCode)} for ${size} sq ft`;
+ const scope=`${frequency} ${t.pricing_schema===2?'whole-home ':''}${t.service_name||readable(i.serviceCode)} for ${size} sq ft`;
  const extras=i.extras.length?` Includes ${i.extras.map(code=>code==='change_bed_linens'?`linen changes for ${i.linenBedCount} beds (${moneyLabel(t.breakdown.extras.find(e=>e.code===code).amount_cents)} total; customer supplies clean linens; no laundry)`:readable(code)).join(', ')}.`:' No extras included.';
  const address=i.serviceAddress?` Address: ${require('./cleaningAddress').formatAddress(i.serviceAddress)}.`:'';
  const prefix=t.test_only?'TEST ONLY. ':'';
@@ -94,11 +94,11 @@ function createApprovalEvidenceRepository(db){return {async action(s,action,payl
  const {data,error}=await db.rpc('cleaning_customer_evidence_action',{p_salon:s.salonId,p_conversation:s.conversationId,p_generation:s.generation,p_action:action,p_payload:payload});
  if(error)throw fail(/CLEANING_[A-Z_]+/.exec(error.message||'')?.[0]||'CLEANING_EVIDENCE_UNAVAILABLE',409);return data;
 }};}
-function createCustomerApprovalEvidence({repository,pricingRepository,render=renderPresentation}){
+function createCustomerApprovalEvidence({repository,pricingRepository,render=renderPresentation,interpret}){
  async function inspect(s,q,kind){
   const context=await repository.action(s,'read',{quote_id:q.id});
   if(context.presentation.kind!==kind)return {decision:clarify('wrong_question',kind==='quote'?QUESTIONS.quote:QUESTIONS.book)};
-  return {...context,decision:interpretApproval(context.message.body,context.presentation)};
+  return {...context,decision:interpret?await interpret(s,context):interpretApproval(context.message.body,context.presentation)};
  }
  async function commit(s,q,kind,slot){
   const c=await inspect(s,q,kind);if(c.decision.status!=='approved')return c.decision;

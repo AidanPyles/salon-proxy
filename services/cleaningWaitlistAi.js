@@ -9,7 +9,7 @@ function renderWaitlistQuote(...args){
  const body=renderPresentation(...args);
  return body.replace(/Do you accept this quote\?$/,INTEREST_QUESTION);
 }
-function createWaitlistAi({repository,approval,operations}){
+function createWaitlistAi({repository,approval,operations,interpretation}){
  const call=(s,action,p={})=>repository.action(s.salonId,action,{conversation_id:s.conversationId,generation:s.generation,...p});
  return {
   async respond(s,q){
@@ -18,12 +18,15 @@ function createWaitlistAi({repository,approval,operations}){
    if(!message)throw fail('CLEANING_MESSAGE_EVIDENCE_REQUIRED',403);
    let outcome,body;
    if(c.entry.stage==='waitlist_offer'||c.entry.stage==='enrolled'){
-    const intent=waitlistIntent(message.body);
+    const record=interpretation?await interpretation.read(s):null;
+    const semantic=record?.message_id===message.id&&!record.escalated&&!record.result.changed&&!record.result.pending.length&&!record.result.issues.length&&!record.result.conditional?record.result.intent:null;
+    const intent=interpretation?(semantic==='waitlist_accept'?'interested':semantic==='waitlist_decline'?'declined':'clarify'):waitlistIntent(message.body);
     outcome=intent==='interested'?'interested':intent==='declined'?'declined':'clarify';
     body=outcome==='interested'?"You're on our waitlist! No appointment is booked, and we can't promise when an opening will be available.":outcome==='declined'?"No problem — you aren't on the waitlist.":"Just to check: would you like to join our waitlist? You can say yes or no.";
    }else{
     const decision=await approval.acceptQuote(s,q);
-    const intent=quoteInterestIntent(message.body);
+    const record=interpretation?await interpretation.read(s):null;
+    const intent=interpretation?(record?.message_id===message.id&&record.result.intent==='quote_decline'?'declined':'clarify'):quoteInterestIntent(message.body);
     if(decision.status==='approved'){
      outcome='price_interested';body="Thanks! "+OFFER;
     }else if(intent==='declined'){

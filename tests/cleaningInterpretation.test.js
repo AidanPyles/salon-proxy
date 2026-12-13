@@ -1,0 +1,11 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');
+const {validateInterpretation,approvalDecision}=require('../services/cleaningInterpretation');
+const {leadInputs}=require('../services/cleaningBusinessRules');
+const {mergeScopeInput}=require('../services/cleaningCustomerAnswers');
+const f=(field,value,evidence,certainty='clear')=>({field,value_json:JSON.stringify(value),evidence,certainty,contextual:false});
+const p=(body,fields=[],intent='information')=>({message_text:body,fields,intent,intent_evidence:body,conditional:false,slot_id:''});
+test('observed combined answer retains scope while clarifying condition',()=>{const body='moderate build up and yes';const r=validateInterpretation(p(body,[f('condition',null,'moderate build up','ambiguous'),f('wholeHome',true,'yes')]),{body},{},'Is there substantial buildup, and are we cleaning the whole interior?');assert.deepEqual(r.patch,{condition:null,wholeHome:true});assert.deepEqual(r.pending,['condition']);});
+test('whole home is the default, explicit partial home is preserved',()=>{assert.equal(leadInputs({answers:{}}).wholeHome,true);assert.equal(leadInputs({answers:{wholeHome:false}}).wholeHome,false);});
+test('arbitrary clear intent needs current-message grounding; prices are not extractable',()=>{const body='That price works for our household';assert.equal(approvalDecision({result:validateInterpretation(p(body,[],'quote_accept'),{body},{})},{kind:'quote'}).status,'approved');assert(validateInterpretation(p(body,[f('price',1,body)]),{body},{}).issues.length);assert(validateInterpretation(p('forged',[],'quote_accept'),{body},{}).issues.length);});
+test('corrections retire conflicting old representations',()=>assert.deepEqual(mergeScopeInput({sizeSqFt:1200,fullBathrooms:2,halfBathrooms:0},{sizeRange:{min:1500,max:1999},bathroomTotal:3.5}),{sizeRange:{min:1500,max:1999},bathroomTotal:3.5}));
+test('invalid area does not discard a valid sibling',()=>{const body='2 full baths and 0 square feet';const r=validateInterpretation(p(body,[f('fullBathrooms',2,'2 full baths'),f('sizeSqFt',0,'0 square feet')]),{body},{});assert.equal(r.patch.fullBathrooms,2);assert.equal(r.patch.sizeSqFt,null);assert(r.issues.length);});

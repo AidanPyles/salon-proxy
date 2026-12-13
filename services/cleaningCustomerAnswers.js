@@ -39,5 +39,5 @@ function parseCustomerAnswers(body,question=''){
  if(/^(?:address:|\d+[A-Za-z-]*\s+[^,]+,)/i.test(text))return {serviceAddress:null};
  return null;
 }
-function mergeScopeInput(prior,patch){const result={...prior,...patch};if(Object.hasOwn(patch,'sizeSqFt')&&!Object.hasOwn(patch,'sizeRange'))delete result.sizeRange;if(Object.hasOwn(patch,'fullBathrooms')||Object.hasOwn(patch,'halfBathrooms'))delete result.bathroomTotal;if(Object.hasOwn(patch,'bedrooms'))delete result.bedroomRange;return result;}
+function mergeScopeInput(prior,patch){const result={...prior,...patch};if(Object.hasOwn(patch,'sizeSqFt')&&!Object.hasOwn(patch,'sizeRange'))delete result.sizeRange;if(Object.hasOwn(patch,'sizeRange')&&!Object.hasOwn(patch,'sizeSqFt'))delete result.sizeSqFt;if(Object.hasOwn(patch,'fullBathrooms')||Object.hasOwn(patch,'halfBathrooms'))delete result.bathroomTotal;else if(Object.hasOwn(patch,'bathroomTotal')){delete result.fullBathrooms;delete result.halfBathrooms;}if(Object.hasOwn(patch,'bedrooms'))delete result.bedroomRange;else if(Object.hasOwn(patch,'bedroomRange'))delete result.bedrooms;return result;}
 module.exports={parseCustomerAnswers,mergeScopeInput};

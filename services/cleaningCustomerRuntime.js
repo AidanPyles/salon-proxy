@@ -9,17 +9,21 @@ const {createCleaningOperations}=require('./cleaningOperations');
 const {responsePlan}=require('./cleaningResponsePlan');
 const {appointmentLabel,durationLabel,moneyLabel,paymentLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
-function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{},waitlistRepository,operatingMode=async()=>'booking'}){
+function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,serviceArea,availability,provider,allowSynthetic=false,jobNotifications,bookingEnabled=false,authorizeProductionBooking,recordDiagnostic=()=>{},waitlistRepository,operatingMode=async()=>'booking',languageInterpretation=false}){
  const repository=createPricingRepository(supabase),chat=createChatRepository(supabase),operations=createCleaningOperations(supabase);
  const pricing=createPricingService({repository,allowSynthetic,quoteContext:async(salonId,{conversationId,input})=>({coverageVerified:typeof serviceArea==='function'&&await serviceArea({salonId,conversationId},input.serviceAddress)===true,completedVisits:(await operations.action({salonId,conversationId},'visit_count')).completed_visits})}),authorize=createPricingSessionAuthorizer(chat);
- const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository,render:async(...args)=>(await operatingMode())==='waitlist'?require('./cleaningWaitlistAi').renderWaitlistQuote(...args):renderPresentation(...args)});
- const waitlist=waitlistRepository&&require('./cleaningWaitlistAi').createWaitlistAi({repository:waitlistRepository,approval,operations});
+ const interpretation=languageInterpretation?require('./cleaningInterpretation').createInterpretation({db:supabase,operations,pricingRepository:repository}):null;
+ const approval=createCustomerApprovalEvidence({repository:createApprovalEvidenceRepository(supabase),pricingRepository:repository,interpret:interpretation?async(s,c)=>{
+  const record=await interpretation.read(s);if(record?.message_id!==c.message.id)throw fail('CLEANING_STALE_EVIDENCE',409);
+  return require('./cleaningInterpretation').approvalDecision(record,c.presentation);
+ }:undefined,render:async(...args)=>(await operatingMode())==='waitlist'?require('./cleaningWaitlistAi').renderWaitlistQuote(...args):renderPresentation(...args)});
+ const waitlist=waitlistRepository&&require('./cleaningWaitlistAi').createWaitlistAi({repository:waitlistRepository,approval,operations,interpretation});
  const gate=()=>{if(!enabled)throw fail('CLEANING_TOOLS_DISABLED',503);};
  const ctx=s=>operations.context(s);
  const parseChanges=require('./cleaningCustomerAnswers').parseCustomerAnswers;
  const evidence={...approval,
   async quoteRequestId(s){const context=await ctx(s);return context.turn_id;},
-  async scopeChanges(s,changes){const c=await ctx(s),parsed=parseChanges(c.message?.body,c.question);
+  async scopeChanges(s,changes){if(interpretation)throw fail('CLEANING_USE_INTERPRETATION',409);const c=await ctx(s),parsed=parseChanges(c.message?.body,c.question);
    if(!parsed||hash(changes)!==hash(parsed))throw fail('CLEANING_SCOPE_EVIDENCE_REQUIRED',403);return parsed;}
  };
  const services=createCleaningQuoteTools({repository,pricing,authorize,leadContext:async s=>{
@@ -30,6 +34,25 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(Object.entries(changes).some(([k,v])=>hash(prior.input[k]??null)!==hash(v)))await repository.action(s.salonId,'scope',{conversation_id:s.conversationId,expected_revision:prior.revision,input:require('./cleaningCustomerAnswers').mergeScopeInput(prior.input,changes)});
  }
  return {operations,async execute(name,input){gate();const s=await authorize(input);await ctx(s);
+  let interpreted;
+  if(interpretation&&['get_lead_context','check_cleaning_availability','record_cleaning_approval','update_cleaning_scope'].includes(name)){
+   // Initialize saved form facts before applying semantic patches. The initial
+   // form event is not a customer SMS and cannot authorize any action.
+   await services.execute('get_lead_context',input);
+   await operations.action(s,'begin_visit',{generation:s.generation});
+   try{interpreted=await interpretation.ingest(s,input.interpretation);}catch(error){
+    if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
+    const c=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'CUSTOMER_REQUEST',operation:c.message?.id||c.turn_id});
+    const r={status:'owner_review',review_id:review.id,reason:'existing_booking_change',clarification_question:'Our team has your change request. Your current booking stays unchanged until we confirm the update.'};await operations.savePlan(s,{body:r.clarification_question});return r;
+   }
+   if(interpreted?.result.intent==='revoke_consent')throw fail('CLEANING_HANDLING_BLOCKED',403);
+   if(interpreted?.escalated){const r={status:'owner_review',reason:'interpretation_review',clarification_question:"Our team needs to help clarify your request. No appointment is confirmed; we'll keep your details for review."};await operations.savePlan(s,{body:r.clarification_question});return r;}
+   if(interpreted&&(interpreted.result.changed||interpreted.result.pending.length)&&name!=='get_lead_context'){
+    const r=await services.execute('get_lead_context',input);r.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,r.missing_fields)||r.clarification_question;
+    await operations.savePlan(s,r.missing_fields.length?{body:r.clarification_question}:{body:'Your details have changed. I need to prepare a new quote before you approve it.'});
+    return {...r,status:'scope_updated'};
+   }
+  }
   // Resolve the actual customer message, not an LLM assertion or transcript.
   if(name==='get_lead_context'){
    await services.execute(name,input);
@@ -37,12 +60,16 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    if(current.owner_change_requested){const result={status:'owner_review',reason:'existing_booking_change',missing_fields:[],clarification_question:'Our team has your change request. Your current booking stays unchanged until we confirm the update.'};await operations.savePlan(s,{body:result.clarification_question});return result;}
    // The durable RPC interprets only this authorized turn's actual inbound text.
    await operations.action(s,'begin_visit',{generation:s.generation});
-   try{await collectAddress(s);}catch(error){
+   try{if(!interpretation)await collectAddress(s);}catch(error){
     if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
     const context=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'REVIEW_REQUIRED',operation:context.turn_id});
     const result={status:'owner_review',review_id:review.id,reason:'existing_booking_change',missing_fields:[],clarification_question:'Your current booking is unchanged. Our team has your change request.'};
     await operations.savePlan(s,{body:result.clarification_question});return result;
    }
+  }
+  if(interpretation&&name==='calculate_cleaning_quote'){
+   const record=await interpretation.read(s);
+   if(record?.result.pending.length||record?.result.issues.length){const r={status:'missing_information',missing_fields:record.result.pending,clarification_question:require('./cleaningInterpretation').clarification(record.result,record.result.pending)||'Could you clarify that last detail before I calculate the price?'};await operations.savePlan(s,{body:r.clarification_question});return r;}
   }
   let result;try{
    const mode=await operatingMode();
@@ -63,6 +90,11 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   }catch(error){
    if(error.code!=='GOOGLE_RECONNECT_REQUIRED')throw error;
    result={status:'owner_review',reason:'google_reconnect_required',clarification_question:'I can\'t check the calendar right now. Our team needs to help; your appointment isn\'t confirmed yet.'};
+  }
+  if(interpretation&&name==='get_lead_context'&&interpreted){
+   result.missing_fields=[...new Set([...(result.missing_fields||[]),...interpreted.result.pending])];
+   if(interpreted.result.issues.length&&!result.missing_fields.length)result.missing_fields=['interpretation'];
+   result.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,result.missing_fields)||result.clarification_question||'Could you clarify that last detail before I calculate the price?';
   }
   result.operating_mode=await operatingMode();
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
