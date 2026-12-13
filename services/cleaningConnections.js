@@ -72,6 +72,17 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
  router.use('/change',async(req,res,next)=>{try{await requireBookingMode();next();}catch{res.status(409).json({error:'CLEANING_WAITLIST_ONLY'});}});
  const wrap=fn=>async(req,res)=>{const correlationId=randomUUID();try{res.json(await fn(req.body||{}));}catch(e){recordDiagnostic({stage:'cleaning_connection',code:e.code||'CLEANING_CONNECTION_FAILED',correlationId});res.status(e.status||503).json({error:e.code||'CLEANING_CONNECTION_FAILED',correlationId});}};
  router.post('/status-mode',wrap(()=>waitlistRepository.action(salon,'status')));
+ router.post('/readiness',wrap(async()=>{
+  const {data,error}=await supabase.rpc('cleaning_waitlist_readiness',{p_salon:salon});
+  if(error||!data)throw fail('CLEANING_READINESS_UNAVAILABLE');
+  const {policy,providerAccount,sender,...safe}=data;
+  if(policy)require('./cleaningPricing').validatePolicy(policy);
+  return {...safe,pricingHash:policy?require('./cleaningPricing').hash(policy):null,
+   providerAccountMatches:providerAccount===env.TWILIO_ACCOUNT_SID,senderConfigured:sender===env.CLEANING_SENDER,
+   publicOriginMatches:env.PUBLIC_BASE_URL==='https://salon-proxy.onrender.com',
+   runtimeEnabled,waitlistEnabled,sendsEnabled,bookingEnabled,staffEnabled,
+   retellConfigured:!!env.RETELL_API_KEY,backend:await backend('readiness')};
+ }));
  router.post('/status',wrap(async()=>({...await action('status'),runtimeEnabled,sendsEnabled,bookingEnabled,staffEnabled,usage:await usage.profile(salon),retellConfigured:!!env.RETELL_API_KEY,backend:await backend('status')})));
  router.post('/intake',wrap(async p=>{if(Object.keys(p).some(k=>k!=='intake_id')||!/^[-a-f0-9]{36}$/i.test(p.intake_id||''))throw fail('CLEANING_INVALID_REQUEST',400);
   const b=await action('status');if(!b.intake_enabled)throw fail('CLEANING_INTAKE_DISABLED',503);
