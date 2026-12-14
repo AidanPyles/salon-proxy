@@ -11,12 +11,12 @@ function leadInputs(lead){
  // Existing durable native receipts predate the normalized extras field.
  // Reuse only the exact captured category; unknown/multi-select values still clarify.
  if(input.extras==null&&lead.mappingVersion==='clearsunday-native-v1'){
-  const choices={'No extras needed.':[],'Inside oven':['inside_oven'],'Inside refrigerator':['inside_refrigerator'],'Inside cabinets & drawers':['interior_cabinets'],'Interior windows':['windows'],'Change bed linens':['change_bed_linens'],'Change bed linens \u2014 $20 total per visit (clean linens supplied; no laundry)':['change_bed_linens']};
+  const choices={...require('../config/clearsunday-published-form.json').extraValues,'Change bed linens':['change_bed_linens']};
   if(typeof answers.extrasRaw==='string'){
    let selected=[answers.extrasRaw];
    if(answers.extrasRaw.startsWith('[')){try{selected=JSON.parse(answers.extrasRaw);}catch{selected=null;}}
    if(Array.isArray(selected)&&selected.length&&selected.every(x=>typeof x==='string'&&Object.hasOwn(choices,x))&&!(selected.length>1&&selected.includes('No extras needed.')))input.extras=[...new Set(selected.flatMap(x=>choices[x]))];
-   else if(selected?.length>1)input.reviewFlags=[...(input.reviewFlags||[]),'unrecognized_or_conflicting_form_extras'];
+   else if(selected?.length)input.reviewFlags=[...(input.reviewFlags||[]),'unrecognized_or_conflicting_form_extras'];
   }
  }
  if(input.serviceAddress==null&&/^\d{5}$/.test(answers.postalCode||''))input.serviceAddress={postalCode:answers.postalCode};

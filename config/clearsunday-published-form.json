@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "funnelId": "6ae69613fa87bc7d5e4e1996",
+  "origin": "https://www.clearsundaycleaning.com",
+  "fields": {
+    "extras": "question_l8gajf",
+    "consent": "input_bhwff4",
+    "bathrooms": "question_57w7b4",
+    "sizeSqFt": "question_xq95g4",
+    "serviceCode": "question_ntxals",
+    "frequencyCode": "question_keizi4",
+    "bedrooms": "question_aul212",
+    "bedroomsAlternate": "question_olnj16"
+  },
+  "choices": {
+    "bedrooms": [
+      "1–2 Bedrooms",
+      "3 Bedrooms",
+      "4+ Bedrooms",
+      "Studio"
+    ],
+    "bathrooms": [
+      "1 bathroom",
+      "1.5 bathrooms",
+      "2 bathrooms",
+      "2.5 bathrooms",
+      "3 bathrooms",
+      "3.5+ bathrooms"
+    ],
+    "sizeSqFt": [
+      "Under 1,000 sq ft",
+      "1,000–1,499 sq ft",
+      "1,500–1,999 sq ft",
+      "2,000–2,499 sq ft",
+      "2,500–2,999 sq ft",
+      "3,000+ sq ft",
+      "Not sure"
+    ],
+    "serviceCode": [
+      "Standard cleaning",
+      "Deep cleaning",
+      "Move-in / move-out cleaning",
+      "Help me choose"
+    ],
+    "frequencyCode": [
+      "One time",
+      "Weekly",
+      "Every two weeks",
+      "Every four weeks"
+    ],
+    "extras": [
+      "Inside oven",
+      "Inside refrigerator",
+      "Inside cabinets & drawers",
+      "Interior windows",
+      "Change bed linens — $20 total per visit (clean linens supplied; no laundry)",
+      "No extras needed."
+    ]
+  },
+  "contact": {
+    "label": "I agree to receive automated texts from ClearSunday Cleaning about my cleaning request and quote.",
+    "adjacentDisclosure": "Message frequency varies. Msg & data rates may apply. Reply STOP to opt out or HELP for help. Consent isn't required to purchase.",
+    "beforeSubmission": "Quotes are subject to availability. Requesting a quote does not reserve an appointment.",
+    "privacyUrl": "https://clearsundaycleaning.com/privacy",
+    "termsUrl": "https://www.clearsundaycleaning.com/terms/",
+    "required": false,
+    "checked": false
+  },
+  "serviceValues": {
+    "Standard cleaning": "standard",
+    "Deep cleaning": "deep",
+    "Move-in / move-out cleaning": "move_in_out",
+    "Help me choose": null
+  },
+  "frequencyValues": {
+    "One time": "one_time",
+    "Weekly": "weekly",
+    "Every two weeks": "every_two_weeks",
+    "Every four weeks": "every_four_weeks"
+  },
+  "extraValues": {
+    "Inside oven": [
+      "inside_oven"
+    ],
+    "Inside refrigerator": [
+      "inside_refrigerator"
+    ],
+    "Inside cabinets & drawers": [
+      "interior_cabinets"
+    ],
+    "Interior windows": [
+      "windows"
+    ],
+    "Change bed linens — $20 total per visit (clean linens supplied; no laundry)": [
+      "change_bed_linens"
+    ],
+    "No extras needed.": []
+  }
+}

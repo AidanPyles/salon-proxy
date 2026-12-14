@@ -4,7 +4,7 @@ const {fail}=require('./cleaningPricing');
 const {waitlistIntent,quoteInterestIntent}=require('./cleaningWaitlist');
 const {renderPresentation}=require('./cleaningApprovalEvidence');
 const INTEREST_QUESTION='Would you be interested in booking at this price when appointments return?';
-const OFFER='Would you like to join our waitlist?';
+const OFFER='Would you like to join our waitlist and receive texts from ClearSunday Cleaning when appointments become available?';
 function renderWaitlistQuote(...args){
  const body=renderPresentation(...args);
  return body.replace(/Do you accept this quote\?$/,INTEREST_QUESTION);
@@ -22,7 +22,7 @@ function createWaitlistAi({repository,approval,operations,interpretation}){
     const semantic=record?.message_id===message.id&&!record.escalated&&!record.result.changed&&!record.result.pending.length&&!record.result.issues.length&&!record.result.conditional?record.result.intent:null;
     const intent=interpretation?(semantic==='waitlist_accept'?'interested':semantic==='waitlist_decline'?'declined':'clarify'):waitlistIntent(message.body);
     outcome=intent==='interested'?'interested':intent==='declined'?'declined':'clarify';
-    body=outcome==='interested'?"You're on our waitlist! No appointment is booked, and we can't promise when an opening will be available.":outcome==='declined'?"No problem — you aren't on the waitlist.":"Just to check: would you like to join our waitlist? You can say yes or no.";
+    body=outcome==='interested'?"You're on our waitlist! No appointment is booked, and we can't promise when an opening will be available.":outcome==='declined'?"No problem — you aren't on the waitlist.":"Just to check: would you like to join our waitlist and receive texts from ClearSunday Cleaning when appointments become available? You can say yes or no.";
    }else{
     const decision=await approval.acceptQuote(s,q);
     const record=interpretation?await interpretation.read(s):null;
