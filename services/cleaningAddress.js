@@ -1,9 +1,18 @@
-// Structured customer evidence only. No geocoding, inferred unit or guessed form IDs.
+// Structured customer evidence plus the approved ClearSunday state default.
+// No geocoding, inferred unit or guessed form IDs.
 const fail=code=>Object.assign(Error(code),{code,status:422});
 const clean=(v,max)=>typeof v==='string'&&v.trim().length<=max&&!/[\x00-\x1f\x7f]/.test(v)?v.trim().replace(/\s+/g,' '):null;
 const fields=['line1','unit','city','state','postalCode'];
+function defaultServiceState(value){
+ if(!value||typeof value!=='object'||Array.isArray(value))return value;
+ // Only a missing state, never an explicit conflicting or malformed state.
+ // Exact supported mailing cities; this is a business default, not geocoding.
+ const city=clean(value.city,80)?.toLowerCase();
+ if((value.state===undefined||value.state===null||value.state==='')&&['san marcos','escondido','vista'].includes(city))return {...value,state:'CA'};
+ return value;
+}
 function addressStatus(value){
- const a=value&&typeof value==='object'&&!Array.isArray(value)?value:{};
+ const a=defaultServiceState(value&&typeof value==='object'&&!Array.isArray(value)?value:{});
  if(Object.keys(a).some(k=>!fields.includes(k)))throw fail('CLEANING_ADDRESS_INVALID');
  const result={line1:clean(a.line1,160),unit:a.unit===null?null:clean(a.unit,40),city:clean(a.city,80),state:clean(a.state,2)?.toUpperCase()??null,postalCode:clean(a.postalCode,10)};
  const missing=[];
@@ -40,4 +49,4 @@ function parseAddressReply(body){
 }
 const addressQuestion="What's the full cleaning address, including the unit if there is one? Please let me know if there's no unit.";
 function addressQuestionFor(value){const a=addressStatus(value);const labels={line1:'street address',unit:'unit (or confirm there is no unit)',city:'mailing city',state:'state',postalCode:'ZIP code'};return a.missing.length?"What's the "+a.missing.map(k=>labels[k]).join(', ')+"?":addressQuestion;}
-module.exports={addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus};
+module.exports={defaultServiceState,addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus};

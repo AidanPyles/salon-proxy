@@ -12,7 +12,7 @@ const QUESTIONS={quote:'Do you accept this quote?',book:'Which slot may I book?'
 function presentationIntent(p){
  const body=typeof p.body==='string'?p.body.trim():'';
  const ends=items=>items.some(s=>body===s||body.endsWith(' '+s));
- if(p.kind==='quote'&&ends([QUESTIONS.quote,'Would you be interested in booking at this price when appointments return?','Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
+ if(p.kind==='quote'&&ends([QUESTIONS.quote,'Would you like to proceed at this price?','Would you be interested in booking at this price when appointments return?','Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
  if(p.kind==='booking'&&ends([QUESTIONS.book,'Which option do you approve for booking?',QUESTIONS.confirm,'Please choose one slot to book.']))return 'authorize';
  if(p.kind==='booking'&&ends([QUESTIONS.prefer,'Which slot?','Please choose one.']))return 'preference';
  return 'unknown';

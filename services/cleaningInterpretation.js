@@ -34,7 +34,7 @@ function validateInterpretation(proposal,message,prior,question){
   let value;try{value=JSON.parse(item.value_json);}catch{issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
   if(item.certainty==='ambiguous'){patch[field]=null;pending.push(field);continue;}
   if(!valid(field,value)){issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
-  patch[field]=field==='serviceAddress'&&value!==null?{...prior.serviceAddress,...value}:value;
+  patch[field]=field==='serviceAddress'&&value!==null?require('./cleaningAddress').defaultServiceState({...prior.serviceAddress,...value}):value;
  }
  let intent=proposal.intent;
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
