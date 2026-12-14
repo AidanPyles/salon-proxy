@@ -28,11 +28,21 @@ function renderPresentation(q,slots,kind,clarification=false,clarificationQuesti
  const frequency=['one_time','once'].includes(i.frequencyCode)?'one-time':readable(i.frequencyCode);
  const size=i.sizeSqFt!=null?i.sizeSqFt.toLocaleString('en-US'):t.size_range?`${t.size_range.min.toLocaleString('en-US')}-${t.size_range.max.toLocaleString('en-US')}`:'';
  const scope=`${frequency} ${t.pricing_schema===2?'whole-home ':''}${t.service_name||readable(i.serviceCode)} for ${size} sq ft`;
- const extras=i.extras.length?` Includes ${i.extras.map(code=>code==='change_bed_linens'?`linen changes for ${i.linenBedCount} beds (${moneyLabel(t.breakdown.extras.find(e=>e.code===code).amount_cents)} total; customer supplies clean linens; no laundry)`:readable(code)).join(', ')}.`:' No extras included.';
+ const extras=i.extras.length?` Includes ${i.extras.filter(code=>(t.breakdown?.extras?.find(e=>e.code===code)?.quantity??1)>0).map(code=>code==='change_bed_linens'?`linen changes for ${i.linenBedCount} beds (${moneyLabel(t.breakdown.extras.find(e=>e.code===code).amount_cents)} total; customer supplies clean linens; no laundry)`:`${t.breakdown?.extras?.find(e=>e.code===code)?.quantity??1} ${require('./cleaningExtras').names[code]||readable(code)}`).join(', ')}.`:' No extras included.';
+ const excluded=i.excludedExtras?.length?` Not included: ${i.excludedExtras.map(c=>require('./cleaningExtras').names[c]||readable(c)).join(', ')}.`:'';
  const address=i.serviceAddress?` Address: ${require('./cleaningAddress').formatAddress(i.serviceAddress)}.`:'';
  const prefix=t.test_only?'TEST ONLY. ':'';
  const bathroom=t.pricing_schema===2?` Includes ${i.fullBathrooms!=null&&i.halfBathrooms!=null?`${i.fullBathrooms} full and ${i.halfBathrooms} half`:`${i.bathroomTotal} total`} bathrooms.`:'';
- const heading=kind==='quote'?`${prefix}Your ${scope} is ${moneyLabel(t.amount_cents)}${t.flat_rate?' for the agreed scope':` for ${durationLabel(t.required_duration_minutes)}`}.${bathroom}${extras}${address}`:
+ // Quantity-rich quotes stay within the existing SMS allowance without dropping extras.
+ const quantified=t.breakdown?.extras?.some(e=>e.price_basis==='per_unit');
+ if(kind==='quote'&&!clarification&&quantified){
+  const labels={inside_oven:'oven(s)',inside_refrigerator:'emptied fridge(s)',interior_cabinets:'cabinet compartments',interior_drawers:'drawers',windows:'interior windows'};
+  const items=t.breakdown.extras.filter(e=>(e.quantity??1)>0).map(e=>e.code==='change_bed_linens'?`linens for ${e.bed_count} beds (${moneyLabel(e.amount_cents)}/visit; your clean linens, no laundry)`:`${e.quantity??1} ${labels[e.code]||readable(e.code)}`).join(', ');
+  const baths=i.bathroomTotal??(i.fullBathrooms+i.halfBathrooms/2);
+  const pay=t.payment_terms?.method==='manual_stripe_invoice'?' Stripe invoice after completed cleaning, due that day; any applicable tax shown separately.':'';
+  return `${prefix}Your ${frequency} whole-home ${i.serviceCode} clean (${size} sq ft, ${baths} baths) is ${moneyLabel(t.amount_cents)}. Includes ${items}.${excluded}${address}${pay} ${approvalQuestion(kind,slots,clarification,clarificationQuestion,promptIntent)}`;
+ }
+ const heading=kind==='quote'?`${prefix}Your ${scope} is ${moneyLabel(t.amount_cents)}${t.flat_rate?' for the agreed scope':` for ${durationLabel(t.required_duration_minutes)}`}.${bathroom}${extras}${excluded}${address}`:
   `${prefix}Available times: ${slots.map((s,n)=>{const plan=require('./cleaningReservation').reservationPlan(t,s.start_at);const tail=plan.allowed&&plan.break_minutes?`–${new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit'}).format(new Date(s.end_at))} (includes protected breaks)`:'';return `${n+1}) ${appointmentLabel(s.start_at)}${tail}`;}).join('; ')}.`;
  // The full immutable quote snapshot is still stored for every presentation.
  // Do not repeat accepted terms on each slot clarification.

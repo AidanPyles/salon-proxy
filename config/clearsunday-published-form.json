@@ -86,7 +86,8 @@
       "inside_refrigerator"
     ],
     "Inside cabinets & drawers": [
-      "interior_cabinets"
+      "interior_cabinets",
+      "interior_drawers"
     ],
     "Interior windows": [
       "windows"

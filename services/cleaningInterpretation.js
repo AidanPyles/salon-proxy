@@ -3,12 +3,15 @@
 const {fail,hash}=require('./cleaningPricing');
 const {mergeScopeInput}=require('./cleaningCustomerAnswers');
 const {questions}=require('./cleaningBusinessRules');
-const FIELDS=['serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
+const extraRules=require('./cleaningExtras');
+const FIELDS=[...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 function valid(field,v){
  if(v===null)return true; // Explicit uncertainty invalidates an obsolete answer.
  if(['bedrooms','fullBathrooms','halfBathrooms'].includes(field))return integer(v);
+ if(Object.values(extraRules.counts).includes(field))return integer(v,['cabinetCount','drawerCount'].includes(field)?0:1);
+ if(['cabinetScopeConfirmed','drawerScopeConfirmed','windowScopeConfirmed'].includes(field))return typeof v==='boolean';
  if(field==='linenBedCount')return integer(v,1);
  if(field==='sizeSqFt')return integer(v,1,1000000);
  if(field==='bathroomTotal')return typeof v==='number'&&v>=0&&v<=100&&Number.isInteger(v*2);
@@ -16,14 +19,14 @@ function valid(field,v){
  if(field==='condition')return ['ordinary','substantial_buildup','unusual_conditions'].includes(v);
  if(field==='serviceCode')return ['standard','deep'].includes(v);
  if(field==='frequencyCode')return ['one_time','weekly','every_two_weeks','every_four_weeks'].includes(v);
- if(['extras','reviewFlags'].includes(field))return Array.isArray(v)&&v.length<=20&&v.every(x=>typeof x==='string'&&x.length>0&&x.length<=100)&&new Set(v).size===v.length;
+ if(['extras','reviewFlags','excludedExtras','unsupportedExtras'].includes(field))return Array.isArray(v)&&v.length<=20&&v.every(x=>typeof x==='string'&&x.length>0&&x.length<=100)&&new Set(v).size===v.length;
  if(['sizeRange','bedroomRange'].includes(field))return v&&Object.keys(v).every(k=>['min','max'].includes(k))&&integer(v.min,field==='sizeRange'?1:0,1000000)&&(v.max===null||integer(v.max,v.min,1000000));
  if(field==='serviceAddress')return v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>['line1','unit','city','state','postalCode'].includes(k))&&Object.entries(v).every(([k,x])=>k==='unit'&&x===null||typeof x==='string'&&x.trim().length>0&&x.length<=160);
  return false;
 }
 function validateInterpretation(proposal,message,prior,question){
  const issues=[],patch={},pending=[];
- if(!proposal||typeof proposal!=='object'||proposal.message_text!==message.body||!Array.isArray(proposal.fields)||proposal.fields.length>25||!INTENTS.includes(proposal.intent))return {patch,pending:[],intent:'unclear',issues:['interpretation_required'],slot_id:null};
+ if(!proposal||typeof proposal!=='object'||proposal.message_text!==message.body||!Array.isArray(proposal.fields)||proposal.fields.length>40||!INTENTS.includes(proposal.intent))return {patch,pending:[],intent:'unclear',issues:['interpretation_required'],slot_id:null};
  const seen=new Set();
  for(const item of proposal.fields){
   const field=item?.field;
@@ -36,6 +39,10 @@ function validateInterpretation(proposal,message,prior,question){
   if(!valid(field,value)){issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
   patch[field]=field==='serviceAddress'&&value!==null?require('./cleaningAddress').defaultServiceState({...prior.serviceAddress,...value}):value;
  }
+ // Removing requested extras requires an explicit response to the exact delivered exclusion offer.
+ const excluded=patch.excludedExtras;
+ if(excluded){const newly=excluded.filter(c=>!prior.excludedExtras?.includes(c));if(newly.length&&question!==extraRules.exclusionQuestion(newly)){delete patch.excludedExtras;issues.push('exclusion_agreement_required');}}
+ if(patch.extras&&prior.extras?.some(c=>!patch.extras.includes(c))){delete patch.extras;issues.push('requested_extra_cannot_disappear');}
  let intent=proposal.intent;
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
  // Scope corrections and unresolved facts cannot simultaneously authorize terms.

@@ -3,11 +3,12 @@
 const fail=code=>Object.assign(Error(code),{code,status:422});
 const int=(v,min=0,max=1000000)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const review=reason=>({status:'owner_review',reason});
-const questions={serviceCode:'Would you like standard or deep cleaning?',sizeSqFt:'Which size range covers the entire interior being cleaned?',bedrooms:'How many bedrooms are being cleaned?',fullBathrooms:'How many full bathrooms are there?',halfBathrooms:'How many half bathrooms are there?',condition:'Is there anything that might need extra attention, like built-up grease, soap scum, or heavy dust?',wholeHome:'Does this cover the entire interior of the home?',extras:'Would you like oven cleaning, emptied refrigerator cleaning, or clean bed linens changed?',frequencyCode:'Would you like one-time, weekly, every two weeks, or every four weeks cleaning?',bathroomCounts:'How many full and half bathrooms are there?',linenBedCount:'How many beds need clean linens?',cleanLinensProvided:'Will you provide clean linens? No washing, drying or folding is included.',conditionAndScope:'Is there substantial buildup, and are we cleaning the whole interior?',linenDetails:'How many beds need changing, and will you provide clean linens? No laundry is included.',refrigeratorWillBeEmpty:'Will the refrigerator be emptied before the cleaning?',serviceAddress:require('./cleaningAddress').addressQuestion};
+const extraRules=require('./cleaningExtras');
+const questions={...extraRules.questions,serviceCode:'Would you like standard or deep cleaning?',sizeSqFt:'Which size range covers the entire interior being cleaned?',bedrooms:'How many bedrooms are being cleaned?',fullBathrooms:'How many full bathrooms are there?',halfBathrooms:'How many half bathrooms are there?',condition:'Is there anything that might need extra attention, like built-up grease, soap scum, or heavy dust?',wholeHome:'Does this cover the entire interior of the home?',extras:'Would you like any appliance, cabinet, drawer, window or linen extras?',frequencyCode:'Would you like one-time, weekly, every two weeks, or every four weeks cleaning?',bathroomCounts:'How many full and half bathrooms are there?',linenBedCount:'How many beds need clean linens?',cleanLinensProvided:'Will you provide clean linens? No washing, drying or folding is included.',conditionAndScope:'Is there substantial buildup, and are we cleaning the whole interior?',linenDetails:'How many beds need changing, and will you provide clean linens? No laundry is included.',refrigeratorWillBeEmpty:'Will the refrigerator be emptied before the cleaning?',serviceAddress:require('./cleaningAddress').addressQuestion};
 function missing(fields,input){return {status:'missing_information',missing_fields:fields,clarification_question:fields.includes('fullBathrooms')&&fields.includes('halfBathrooms')?questions.bathroomCounts:fields.includes('linenBedCount')&&fields.includes('cleanLinensProvided')?questions.linenDetails:fields[0]==='serviceAddress'?require('./cleaningAddress').addressQuestionFor(input?.serviceAddress):questions[fields[0]]};}
 function leadInputs(lead){
  const input={...lead.quoteInputs},answers=lead.answers||{};
- for(const key of ['serviceCode','sizeSqFt','bedrooms','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'])if(input[key]==null&&answers[key]!=null)input[key]=structuredClone(answers[key]);
+ for(const key of [...extraRules.fields,'serviceCode','sizeSqFt','bedrooms','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'])if(input[key]==null&&answers[key]!=null)input[key]=structuredClone(answers[key]);
  // Existing durable native receipts predate the normalized extras field.
  // Native multi-selects can be arrays or semicolon-joined labels. Match entire
  // published labels first: the linen label itself contains a semicolon.
@@ -45,6 +46,7 @@ function validateBusinessPolicy(p){
   if(!s.bathroomAdjustment||Object.entries(s.bathroomAdjustment).some(([k,v])=>!['wholeCents','halfCents','wholeMinutes','halfMinutes'].includes(k)||!int(v))||['wholeCents','halfCents','wholeMinutes','halfMinutes'].some(k=>!int(s.bathroomAdjustment[k])))throw fail('CLEANING_INVALID_BATHROOM_RULES');
   for(const t of s.tiers)if(!int(t.includedBathrooms,0,100))throw fail('CLEANING_INVALID_BATHROOM_RULES');
  }
+ for(const e of p.extras){if(e.quantityField!==undefined&&(extraRules.counts[e.code]!==e.quantityField||e.priceBasis!=='per_unit'))throw fail('CLEANING_INVALID_EXTRA');}
  for(const e of p.extras)if(e.code==='change_bed_linens'&&(!int(e.minutesPerBed,1,120)||e.minutes!==0||e.requiresCustomerLinens!==true||e.priceBasis!=='per_visit'))throw fail('CLEANING_INVALID_LINEN_EXTRA');
  for(const d of p.discounts)if(d.type!=='percentage'||d.includeExtras!==false||!int(d.startsAfterCompletedVisits,1,100)||!Array.isArray(d.serviceCodes)||d.serviceCodes.some(c=>c!=='standard'))throw fail('CLEANING_INVALID_DISCOUNT');
  const s=p.scheduling;
@@ -64,7 +66,7 @@ function validateBusinessPolicy(p){
  }
 }
 function evaluate(p,i,context={}){
- const allowed=['serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
+ const allowed=[...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
  if(!i||Object.keys(i).some(k=>!allowed.includes(k)))throw fail('CLEANING_INVALID_INPUT');
  if(i.reviewFlags!==undefined&&(!Array.isArray(i.reviewFlags)||i.reviewFlags.some(x=>typeof x!=='string')))throw fail('CLEANING_INVALID_INPUT');
  if(i.reviewFlags?.length)return review('condition_or_request_requires_review');
@@ -87,10 +89,12 @@ function evaluate(p,i,context={}){
  if(i.extras==null)absent.push('extras');else if(!Array.isArray(i.extras)||new Set(i.extras).size!==i.extras.length||i.extras.length>30)throw fail('CLEANING_INVALID_EXTRAS');
  if(!i.frequencyCode)absent.push('frequencyCode');
  const a=require('./cleaningAddress').addressStatus(i.serviceAddress);if(!a.complete)absent.push('serviceAddress');
- const extras=(i.extras||[]).map(code=>p.extras.find(e=>e.code===code));if(extras.some(e=>!e)||(i.extras||[]).some(code=>p.rules.reviewRequests.includes(code)||p.rules.outOfScope.includes(code)))return review('unsupported_extra');
+ if(i.unsupportedExtras!==undefined&&(!Array.isArray(i.unsupportedExtras)||i.unsupportedExtras.some(c=>!i.extras?.includes(c))||new Set(i.unsupportedExtras).size!==i.unsupportedExtras.length))throw fail('CLEANING_INVALID_EXTRAS');
+ if(i.excludedExtras!==undefined&&(!Array.isArray(i.excludedExtras)||i.excludedExtras.some(c=>!i.extras?.includes(c))||new Set(i.excludedExtras).size!==i.excludedExtras.length))throw fail('CLEANING_INVALID_EXCLUSIONS');
+ for(const f of ['cabinetScopeConfirmed','drawerScopeConfirmed','windowScopeConfirmed','refrigeratorWillBeEmpty','cleanLinensProvided'])if(i[f]!=null&&typeof i[f]!=='boolean')throw fail('CLEANING_INVALID_INPUT');
  if(absent.length)return missing(absent,i);
- if(extras.some(e=>e.code==='change_bed_linens')){const fields=[];if(i.linenBedCount==null)fields.push('linenBedCount');else if(!int(i.linenBedCount,1,100))throw fail('CLEANING_INVALID_BED_COUNT');if(i.cleanLinensProvided!==true)fields.push('cleanLinensProvided');if(fields.length)return missing(fields);}
- if(extras.some(e=>e.requiresEmptyRefrigerator)&&i.refrigeratorWillBeEmpty!==true)return missing(['refrigeratorWillBeEmpty']);
+ const detail=extraRules.details(p,i);if(detail.missing_fields)return {...missing(detail.missing_fields,i),...detail,status:'missing_information',clarification_question:detail.clarification_question||missing(detail.missing_fields,i).clarification_question};
+ const {extras,lines}=detail;
  if(!p.coverage.cities.some(c=>c.toLowerCase()===a.address.city.toLowerCase())||a.address.state!==p.coverage.state)return review('outside_service_cities');
  if(context.mode!=='preview'&&context.coverageVerified!==true)return review('service_area_unconfirmed');
  if(context.mode!=='preview'&&p.tax.status==='owner_review')return review('tax_configuration_required');
@@ -101,10 +105,10 @@ function evaluate(p,i,context={}){
  const excessUnits=Math.max(0,totalBaths*2-tier.includedBathrooms*2),whole=Math.floor(excessUnits/2),half=excessUnits%2;
  const bathroomCents=whole*service.bathroomAdjustment.wholeCents+half*service.bathroomAdjustment.halfCents;
  const bathroomMinutes=whole*service.bathroomAdjustment.wholeMinutes+half*service.bathroomAdjustment.halfMinutes;
- const extraCents=extras.reduce((n,e)=>n+e.priceCents,0),base=tier.priceCents+bathroomCents;
+ const extraCents=lines.reduce((n,e)=>n+e.amount_cents,0),base=tier.priceCents+bathroomCents;
  // Round the discounted total (not the discount) to the nearest cent.
  const discounted=discount?Math.floor((base*(10000-discount.basisPoints)+5000)/10000):base;
- const amount=discounted+extraCents,minutes=Math.ceil((tier.minutes+bathroomMinutes+extras.reduce((n,e)=>n+(e.minutes+(e.code==='change_bed_linens'?e.minutesPerBed*i.linenBedCount:0)),0))/p.roundMinutes)*p.roundMinutes;
+ const amount=discounted+extraCents,minutes=Math.ceil((tier.minutes+bathroomMinutes+lines.reduce((n,e)=>n+e.minutes,0))/p.roundMinutes)*p.roundMinutes;
  if(!int(amount)||!int(minutes,1,2880))throw fail('CLEANING_QUOTE_LIMIT');
  return {status:'quoted',currency:'USD',test_only:p.synthetic,amount_cents:amount,required_duration_minutes:minutes,duration_provisional:!p.scheduling.durationsReviewed,flat_rate:true,
   buffer_before_minutes:p.bufferBeforeMinutes,buffer_after_minutes:p.bufferAfterMinutes,minimum_notice_minutes:p.minimumNoticeMinutes,scheduling:structuredClone(p.scheduling),tax_review_required:p.tax.status==='owner_review',
@@ -112,6 +116,6 @@ function evaluate(p,i,context={}){
   service_name:service.name,service_scope:service.scope,exclusions:p.rules.exclusions,price_terms:p.rules.priceTerms,pricing_schema:2,size_range:range,
   payment_terms:p.rules.payments==='manual_stripe_invoice_after_completion'?{method:'manual_stripe_invoice',invoice_after:'confirmed_cleaning_completion',payment_due:'same_day',automatic_collection:false,tracking:'stripe'}:null,
   discount_evidence:{completed_visits:eligible?context.completedVisits:null,applied:!!discount,frequency:i.frequencyCode},
-  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:extras.map(e=>({code:e.code,amount_cents:e.priceCents,minutes:e.minutes+(e.code==='change_bed_linens'?e.minutesPerBed*i.linenBedCount:0),...(e.code==='change_bed_linens'?{bed_count:i.linenBedCount,price_basis:'per_visit'}:{})})),discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:{...structuredClone(i),serviceAddress:a.address}};
+  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:{...structuredClone(i),extras:extras.map(e=>e.code),requestedExtras:structuredClone(i.extras),serviceAddress:a.address}};
 }
 module.exports={validateBusinessPolicy,evaluate,questions,leadInputs};
