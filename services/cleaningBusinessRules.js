@@ -9,14 +9,25 @@ function leadInputs(lead){
  const input={...lead.quoteInputs},answers=lead.answers||{};
  for(const key of ['serviceCode','sizeSqFt','bedrooms','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'])if(input[key]==null&&answers[key]!=null)input[key]=structuredClone(answers[key]);
  // Existing durable native receipts predate the normalized extras field.
- // Reuse only the exact captured category; unknown/multi-select values still clarify.
+ // Native multi-selects can be arrays or semicolon-joined labels. Match entire
+ // published labels first: the linen label itself contains a semicolon.
  if(input.extras==null&&lead.mappingVersion==='clearsunday-native-v1'){
   const choices={...require('../config/clearsunday-published-form.json').extraValues,'Change bed linens':['change_bed_linens']};
   if(typeof answers.extrasRaw==='string'){
    let selected=[answers.extrasRaw];
    if(answers.extrasRaw.startsWith('[')){try{selected=JSON.parse(answers.extrasRaw);}catch{selected=null;}}
+   else if(!Object.hasOwn(choices,answers.extrasRaw)){
+    selected=[];let remaining=answers.extrasRaw;
+    const labels=Object.keys(choices).sort((a,b)=>b.length-a.length);
+    while(remaining){
+     const label=labels.find(x=>remaining===x||remaining.startsWith(x+'; '));
+     if(!label){selected=null;break;}
+     selected.push(label);remaining=remaining.slice(label.length);
+     if(remaining){remaining=remaining.slice(2);if(!remaining){selected=null;break;}}
+    }
+   }
    if(Array.isArray(selected)&&selected.length&&selected.every(x=>typeof x==='string'&&Object.hasOwn(choices,x))&&!(selected.length>1&&selected.includes('No extras needed.')))input.extras=[...new Set(selected.flatMap(x=>choices[x]))];
-   else if(selected?.length)input.reviewFlags=[...(input.reviewFlags||[]),'unrecognized_or_conflicting_form_extras'];
+   else if(answers.extrasRaw)input.reviewFlags=[...(input.reviewFlags||[]),'unrecognized_or_conflicting_form_extras'];
   }
  }
  if(input.serviceAddress==null&&/^\d{5}$/.test(answers.postalCode||''))input.serviceAddress={postalCode:answers.postalCode};
