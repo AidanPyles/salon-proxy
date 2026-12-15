@@ -50,5 +50,10 @@ function parseAddressReply(body){
 }
 const addressQuestion="What's the full cleaning address, including the unit if there is one? Please let me know if there's no unit.";
 function addressQuestionFor(value){const a=addressStatus(value);if(a.missing.length===1&&a.missing[0]==='unit')return 'Is there a unit or apartment number, or is there no unit?';const labels={line1:'street address',unit:'unit (or confirm there is no unit)',city:'mailing city',state:'state',postalCode:'ZIP code'};return a.missing.length?"What's the "+a.missing.map(k=>labels[k]).join(', ')+"?":addressQuestion;}
-function coverageQuestionFor(value){const a=addressStatus(value),labels={city:'mailing city',state:'state',postalCode:'ZIP code'};const missing=a.missing.filter(k=>labels[k]);return missing.length?"What's the "+missing.map(k=>labels[k]).join(' and ')+" for the cleaning?":'Could you clarify the city, state and ZIP for the cleaning?';}
+function coverageQuestionFor(value){const a=addressStatus(value),labels={city:'city',state:'state',postalCode:'ZIP code'};const missing=a.missing.filter(k=>labels[k]);
+ // Ask city first when it can supply the approved CA default. Explicit state
+ // conflicts still pass through the existing coverage validation unchanged.
+ if(missing.includes('city'))return 'What city is the home in?';
+ if(missing.length===1&&missing[0]==='postalCode')return "What's the home's ZIP code?";
+ return missing.length?"What's the "+missing.map(k=>labels[k]).join(' and ')+" for the home?":'Could you clarify the city, state and ZIP for the home?';}
 module.exports={defaultServiceState,addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus,coverageQuestionFor};
