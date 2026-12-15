@@ -9,7 +9,7 @@ function createPricingSessionAuthorizer(chatRepository){return async input=>{
  const c=await chatRepository.action(null,null,'tool_context',{chat_id:input.chat_id,capability_hash:createHash('sha256').update(input.session_key).digest('hex')});
  return {salonId:c.salon_id,conversationId:c.conversation_id,generation:c.generation,tenantId:c.tenantId,locationId:c.locationId};
 };}
-function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evidence,availability,provider,bookingEnabled=false,authorizeControlledCalendarTest,authorizeProductionBooking,recordDiagnostic=()=>{},requireAddress=false,serviceArea,operations,jobNotifications}){
+function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evidence,availability,provider,bookingEnabled=false,authorizeControlledCalendarTest,authorizeProductionBooking,recordDiagnostic=()=>{},requireAddress=false,serviceArea,operations,jobNotifications,operatingMode=async()=>'booking'}){
  async function scope(input){const s=await authorize(input);if(!s?.salonId||!s.conversationId||!Number.isSafeInteger(s.generation))throw fail('CLEANING_SESSION_REQUIRED',403);return s;}
  const args=(s,extra)=>({conversation_id:s.conversationId,...extra});
  const action=(s,name,p)=>repository.action(s.salonId,name,args(s,p));
@@ -23,7 +23,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
   }
   if(name==='get_lead_context'){const lead=await leadContext(s),active=await repository.action(s.salonId,'active');let state;try{state=await action(s,'scope_get');}catch(e){if(e.code!=='CLEANING_SCOPE_REQUIRED')throw e;state=await action(s,'scope',{input:active?.policy?.schema===2?require('./cleaningBusinessRules').leadInputs(lead):lead.quoteInputs});}
    if(active?.policy?.schema===2){
-    const result=require('./cleaningBusinessRules').evaluate(active.policy,state.input,{mode:'preview',completedVisits:0});
+    const result=require('./cleaningBusinessRules').evaluate(active.policy,state.input,{mode:'preview',completedVisits:0,operatingMode:await operatingMode()});
     return {status:result.status==='owner_review'?'owner_review':'ready',reason:result.reason,scope_revision:state.revision,known_answers:{...lead.answers,...state.input},ranges:lead.ranges??{},missing_fields:result.missing_fields||[],clarification_question:result.clarification_question||''};
    }
    const missing=['serviceCode','sizeSqFt','extras','frequencyCode'].filter(k=>state.input[k]==null||state.input[k]==='');const labels={serviceCode:'Which cleaning service do you need?',sizeSqFt:'What\'s the home\'s exact square footage? I need a number rather than a range to price it accurately.',extras:'Would you like any extras? You can say none.',frequencyCode:'How often would you like cleaning?'};
@@ -41,7 +41,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
   }
   if(name==='calculate_cleaning_quote'){
    const state=await action(s,'scope_get');
-   if(requireAddress){
+   if(requireAddress&&await operatingMode()!=='waitlist'){
     const a=require('./cleaningAddress').addressStatus(state.input.serviceAddress);
     if(!a.complete)return {status:'owner_review',reason:'incomplete_service_address',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestionFor(state.input.serviceAddress)};
     if(!serviceArea||await serviceArea(s,a.address)!==true)return {status:'owner_review',reason:'service_area_unconfirmed'};
@@ -50,6 +50,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
   }
   const q=name==='book_cleaning'?await action(s,'quote',{quote_id:input.quote_id}):await current(s,input.quote_id);
   if(name==='check_cleaning_availability'){
+   if(requireAddress&&!require('./cleaningAddress').addressStatus(q.terms.inputs?.serviceAddress).complete)return {status:'missing_information',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestionFor(q.terms.inputs?.serviceAddress)};
    if(evidence.acceptQuote){const decision=await evidence.acceptQuote(s,q);if(decision.status!=='approved')return decision;}
    else{const message=await evidence.quoteAcceptance(s,q);if(!message)throw fail('CLEANING_CUSTOMER_EVIDENCE_REQUIRED',403);await action(s,'accept',{quote_id:q.id,message_id:message});}
    if(q.terms.pricing_schema===2&&(!q.terms.scheduling?.availabilityConfirmed||!q.terms.scheduling.startDate||!q.terms.scheduling.durationsReviewed||!q.terms.scheduling.breaksConfirmed))return {status:'owner_review',reason:'cleaner_review_required'};

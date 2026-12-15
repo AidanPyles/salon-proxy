@@ -1,0 +1,47 @@
+// Backend amounts only. No model paraphrase, address or inferred preparation consent.
+const {moneyLabel}=require('./cleaningCustomerCopy');
+const {smsSegments}=require('./cleaningUsage');
+const QUESTION='Does this scope and price work for you?';
+function quoteMessage(q){
+ const t=q.terms,i=t.inputs,b=t.breakdown;
+ if(t.currency!=='USD'||!Number.isSafeInteger(t.amount_cents)||!b)throw Error('CLEANING_INVALID_TERMS');
+ const n=v=>Number(v).toLocaleString('en-US');
+ const size=i.sizeSqFt!=null?n(i.sizeSqFt):`${n(t.size_range.min)}-${n(t.size_range.max)}`;
+ const frequency={one_time:'one-time',weekly:'weekly',every_two_weeks:'every-two-weeks',every_four_weeks:'every-four-weeks'}[i.frequencyCode];
+ const baths=i.bathroomTotal??(i.fullBathrooms+i.halfBathrooms/2);
+ const lines=[`${t.test_only?'TEST ONLY. ':''}Your ${frequency} whole-home ${i.serviceCode} clean: ${size} sq ft, ${baths} bathrooms.`,`${i.serviceCode==='deep'?'Deep':'Standard'} cleaning: ${moneyLabel(b.base_cents)}`];
+ if(b.bathroom_cents)lines.push(`Extra bathrooms (${b.excess_bathrooms}): ${moneyLabel(b.bathroom_cents)}`);
+ if(b.discount_cents)lines.push(`Recurring base/bathroom discount: -${moneyLabel(b.discount_cents)}`);
+ const labels={inside_oven:['oven interior','oven interiors'],inside_refrigerator:['refrigerator interior','refrigerator interiors'],interior_cabinets:['cabinet compartment','cabinet compartments'],interior_drawers:['drawer','drawers'],windows:['interior window opening','interior window openings']};
+ const extras=b.extras.filter(e=>(e.quantity??1)>0);
+ for(const e of extras)lines.push(e.code==='change_bed_linens'?`Linens, ${e.bed_count} ${e.bed_count===1?'bed':'beds'}: ${moneyLabel(e.amount_cents)} total`:`${e.quantity??1} ${labels[e.code]?.[(e.quantity??1)===1?0:1]||e.code.replaceAll('_',' ')}: ${moneyLabel(e.amount_cents)}`);
+ if(!extras.length)lines.push('No extras included.');
+ if(i.excludedExtras?.length)lines.push('Not included: '+i.excludedExtras.map(c=>require('./cleaningExtras').names[c]||c.replaceAll('_',' ')).join(', ')+'.');
+ lines.push(`Total service price: ${moneyLabel(t.amount_cents)}.`);
+ const codes=new Set(extras.map(e=>e.code));
+ const empty=[['inside_refrigerator','fridge'],['interior_cabinets','cabinets'],['interior_drawers','drawers']].filter(([c])=>codes.has(c)).map(([,label])=>label);
+ const prep=[];
+ if(empty.length)prep.push(`Please have the ${empty.join(', ')} emptied before cleaning.`);
+ if(codes.has('inside_oven'))prep.push('Ovens must be off and cool.');
+ if(codes.has('change_bed_linens'))prep.push('Provide clean linens for the beds; no laundry.');
+ if(codes.has('windows'))prep.push('Windows: inside glass and a light sill wipe, reachable from the floor.');
+ if(prep.length)lines.push(prep.join(' '));
+ if(t.payment_terms?.method==='manual_stripe_invoice')lines.push('Stripe invoice after completed cleaning, due that day. Any applicable tax shown separately.');
+ lines.push('Quote valid 7 days; no appointment reserved.',QUESTION);
+ return lines.join('\n');
+}
+function splitQuoteMessage(body,maxSegments=3){
+ // Every part can safely receive the existing initial-message disclosure. The
+ // dispatcher alone decides which one needs it, under its persisted lease.
+ const fits=s=>smsSegments('ClearSunday Cleaning: '+s+' Reply STOP to opt out.')<=maxSegments;
+ const parts=[];let part='';
+ for(const line of body.split('\n')){
+  if(!fits('Quote (9/9)\n'+line))throw Error('CLEANING_QUOTE_PART_TOO_LONG');
+  const next=part?part+'\n'+line:line;
+  if(part&&!fits('Quote (9/9)\n'+next)){parts.push(part);part=line;}else part=next;
+ }
+ if(part)parts.push(part);
+ if(!parts.length||parts.length>8)throw Error('CLEANING_QUOTE_PART_LIMIT');
+ return parts.length===1?[body]:parts.map((p,i)=>`Quote (${i+1}/${parts.length})\n${p}`);
+}
+module.exports={quoteMessage,splitQuoteMessage,QUESTION};

@@ -11,8 +11,8 @@ function slotLabel(slot,month='long'){return new Intl.DateTimeFormat('en-US',{ti
 const QUESTIONS={quote:'Do you accept this quote?',book:'Which slot may I book?',confirm:'Shall I book this appointment?',prefer:'Which time do you prefer?'};
 function presentationIntent(p){
  const body=typeof p.body==='string'?p.body.trim():'';
- const ends=items=>items.some(s=>body===s||body.endsWith(' '+s));
- if(p.kind==='quote'&&ends([QUESTIONS.quote,'Would you like to proceed at this price?','Would you be interested in booking at this price when appointments return?','Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
+ const ends=items=>items.some(s=>body===s||body.endsWith(' '+s)||body.endsWith('\n'+s));
+ if(p.kind==='quote'&&ends([QUESTIONS.quote,'Does this scope and price work for you?','Would you like to proceed at this price?','Would you be interested in booking at this price when appointments return?','Accept?','Please confirm you accept this quote unchanged, or describe the change needed.']))return 'quote';
  if(p.kind==='booking'&&ends([QUESTIONS.book,'Which option do you approve for booking?',QUESTIONS.confirm,'Please choose one slot to book.']))return 'authorize';
  if(p.kind==='booking'&&ends([QUESTIONS.prefer,'Which slot?','Please choose one.']))return 'preference';
  return 'unknown';
@@ -123,7 +123,8 @@ function createCustomerApprovalEvidence({repository,pricingRepository,render=ren
    const args={conversation_id:s.conversationId,quote_id:quoteId};const q=await pricingRepository.action(s.salonId,'quote',args);
    const slots=await Promise.all(slotIds.map(slot_id=>pricingRepository.action(s.salonId,'slot',{...args,slot_id})));
    const body=await render(q,slots,kind,clarification,clarificationQuestion,promptIntent);
-   const p=await repository.action(s,'present',{quote_id:q.id,quote_snapshot:snapshot(q),slots:slots.map(slotSnapshot),kind,operation:operationId,body});
+   const parts=kind==='quote'&&q.terms.quote_only===true?require('./cleaningQuoteMessage').splitQuoteMessage(body):[body];
+   const p=await repository.action(s,'present',{quote_id:q.id,quote_snapshot:snapshot(q),slots:slots.map(slotSnapshot),kind,operation:operationId,body,...(parts.length>1?{parts}:{})});
    return {presentation_id:p.id,operation:operationId,body}; // Already queued through controlled outbox. Do NOT send a second LLM paraphrase.
   },
   acceptQuote:(s,q)=>commit(s,q,'quote'),

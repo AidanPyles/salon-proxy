@@ -30,9 +30,10 @@ function addressStatus(value){
 function normalizeAddress(value){const r=addressStatus(value);if(!r.complete)throw fail('CLEANING_ADDRESS_REQUIRED');return r.address;}
 // Eligibility under the owner's supplied mailing-city rule, not geocoding or
 // municipal-boundary verification. Travel/capacity are separate booking checks.
-function coverageStatus(value,coverage){
+function coverageStatus(value,coverage,{quoteOnly=false}={}){
  let result;try{result=addressStatus(value);}catch{return {eligible:false,reason:'conflicting_service_address'};}
- if(!result.complete)return {eligible:false,reason:'incomplete_service_address',missing:result.missing};
+ const missing=quoteOnly?result.missing.filter(k=>['city','state','postalCode'].includes(k)):result.missing;
+ if(missing.length)return {eligible:false,reason:'incomplete_service_address',missing};
  if(!coverage?.boundariesConfirmed)return {eligible:false,reason:'service_area_unconfirmed'};
  if(coverage.method!==undefined&&(coverage.method!=='mailing_city_state'||coverage.includeUnincorporated!==true||coverage.municipalBoundaryVerification!==false))return {eligible:false,reason:'service_area_unconfirmed'};
  const a=result.address;
@@ -49,4 +50,5 @@ function parseAddressReply(body){
 }
 const addressQuestion="What's the full cleaning address, including the unit if there is one? Please let me know if there's no unit.";
 function addressQuestionFor(value){const a=addressStatus(value);if(a.missing.length===1&&a.missing[0]==='unit')return 'Is there a unit or apartment number, or is there no unit?';const labels={line1:'street address',unit:'unit (or confirm there is no unit)',city:'mailing city',state:'state',postalCode:'ZIP code'};return a.missing.length?"What's the "+a.missing.map(k=>labels[k]).join(', ')+"?":addressQuestion;}
-module.exports={defaultServiceState,addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus};
+function coverageQuestionFor(value){const a=addressStatus(value),labels={city:'mailing city',state:'state',postalCode:'ZIP code'};const missing=a.missing.filter(k=>labels[k]);return missing.length?"What's the "+missing.map(k=>labels[k]).join(' and ')+" for the cleaning?":'Could you clarify the city, state and ZIP for the cleaning?';}
+module.exports={defaultServiceState,addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus,coverageQuestionFor};

@@ -27,11 +27,12 @@ function leadInputs(lead){
      if(remaining){remaining=remaining.slice(2);if(!remaining){selected=null;break;}}
     }
    }
-   if(Array.isArray(selected)&&selected.length&&selected.every(x=>typeof x==='string'&&Object.hasOwn(choices,x))&&!(selected.length>1&&selected.includes('No extras needed.')))input.extras=[...new Set(selected.flatMap(x=>choices[x]))];
+   if(Array.isArray(selected)&&selected.length&&selected.every(x=>typeof x==='string'&&Object.hasOwn(choices,x))&&!(selected.length>1&&selected.some(x=>['No extras needed.','No extras needed'].includes(x))))input.extras=[...new Set(selected.flatMap(x=>choices[x]))];
    else if(answers.extrasRaw)input.reviewFlags=[...(input.reviewFlags||[]),'unrecognized_or_conflicting_form_extras'];
   }
  }
- if(input.serviceAddress==null&&/^\d{5}$/.test(answers.postalCode||''))input.serviceAddress={postalCode:answers.postalCode};
+ const addressAnswers=Object.fromEntries([['city',answers.city],['state',answers.state],['postalCode',answers.postalCode]].filter(([,v])=>typeof v==='string'&&v.trim()));
+ if(Object.keys(addressAnswers).length)input.serviceAddress={...addressAnswers,...input.serviceAddress};
  if(input.sizeSqFt==null&&lead.ranges?.sizeSqFt)input.sizeRange={min:lead.ranges.sizeSqFt.min,max:lead.ranges.sizeSqFt.max};
  if(input.bedrooms==null&&lead.ranges?.bedrooms)input.bedroomRange={min:lead.ranges.bedrooms.min,max:lead.ranges.bedrooms.max};
  // Preserve total bathroom units; pricing/time depend on excess units, not an invented breakdown.
@@ -88,12 +89,13 @@ function evaluate(p,i,context={}){
  if(i.condition==null)absent.push('condition');if(i.wholeHome!=null&&typeof i.wholeHome!=='boolean')throw fail('CLEANING_INVALID_INPUT');
  if(i.extras==null)absent.push('extras');else if(!Array.isArray(i.extras)||new Set(i.extras).size!==i.extras.length||i.extras.length>30)throw fail('CLEANING_INVALID_EXTRAS');
  if(!i.frequencyCode)absent.push('frequencyCode');
- const a=require('./cleaningAddress').addressStatus(i.serviceAddress);if(!a.complete)absent.push('serviceAddress');
+ const quoteOnly=context.operatingMode==='waitlist';
+ const a=require('./cleaningAddress').addressStatus(i.serviceAddress);if((quoteOnly?a.missing.some(k=>['city','state','postalCode'].includes(k)):!a.complete))absent.push('serviceAddress');
  if(i.unsupportedExtras!==undefined&&(!Array.isArray(i.unsupportedExtras)||i.unsupportedExtras.some(c=>!i.extras?.includes(c))||new Set(i.unsupportedExtras).size!==i.unsupportedExtras.length))throw fail('CLEANING_INVALID_EXTRAS');
  if(i.excludedExtras!==undefined&&(!Array.isArray(i.excludedExtras)||i.excludedExtras.some(c=>!i.extras?.includes(c))||new Set(i.excludedExtras).size!==i.excludedExtras.length))throw fail('CLEANING_INVALID_EXCLUSIONS');
  for(const f of ['cabinetScopeConfirmed','drawerScopeConfirmed','windowScopeConfirmed','refrigeratorWillBeEmpty','cleanLinensProvided'])if(i[f]!=null&&typeof i[f]!=='boolean')throw fail('CLEANING_INVALID_INPUT');
- if(absent.length)return missing(absent,i);
- const detail=extraRules.details(p,i);if(detail.missing_fields)return {...missing(detail.missing_fields,i),...detail,status:'missing_information',clarification_question:detail.clarification_question||missing(detail.missing_fields,i).clarification_question};
+ if(absent.length){const r=missing(absent,i);if(quoteOnly&&absent[0]==='serviceAddress')r.clarification_question=require('./cleaningAddress').coverageQuestionFor(i.serviceAddress);return r;}
+ const detail=extraRules.details(p,i,{requirementsInQuote:quoteOnly});if(detail.missing_fields)return {...missing(detail.missing_fields,i),...detail,status:'missing_information',clarification_question:detail.clarification_question||missing(detail.missing_fields,i).clarification_question};
  const {extras,lines}=detail;
  if(!p.coverage.cities.some(c=>c.toLowerCase()===a.address.city.toLowerCase())||a.address.state!==p.coverage.state)return review('outside_service_cities');
  if(context.mode!=='preview'&&context.coverageVerified!==true)return review('service_area_unconfirmed');
@@ -118,6 +120,7 @@ function evaluate(p,i,context={}){
   discount_evidence:{completed_visits:eligible?context.completedVisits:null,applied:!!discount,frequency:i.frequencyCode},
   // Keep the exact authorized scope snapshot: the database compares it at issue.
   // Purchased extras belong in the breakdown; excluded requests remain in inputs.
-  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:{...structuredClone(i),serviceAddress:a.address}};
+  ...(quoteOnly?{quote_only:true,booking_address_required:true,preparation_basis:'requirements_in_quote'}:{}),
+  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:quoteOnly?structuredClone(i):{...structuredClone(i),serviceAddress:a.address}};
 }
 module.exports={validateBusinessPolicy,evaluate,questions,leadInputs};

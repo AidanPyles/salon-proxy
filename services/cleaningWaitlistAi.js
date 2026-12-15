@@ -3,9 +3,10 @@
 const {fail}=require('./cleaningPricing');
 const {waitlistIntent,quoteInterestIntent}=require('./cleaningWaitlist');
 const {renderPresentation}=require('./cleaningApprovalEvidence');
-const INTEREST_QUESTION='Would you like to proceed at this price?';
+const INTEREST_QUESTION=require('./cleaningQuoteMessage').QUESTION;
 const OFFER='We don’t have any appointments available right now. Would you like to join our waitlist and receive a text when an opening becomes available?';
 function renderWaitlistQuote(...args){
+ if(args[2]==='quote'&&!args[3])return require('./cleaningQuoteMessage').quoteMessage(args[0]);
  const body=renderPresentation(...args);
  return body.replace(/Do you accept this quote\?$/,INTEREST_QUESTION);
 }

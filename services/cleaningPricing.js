@@ -59,7 +59,7 @@ function createPricingService({repository,allowProductionActivation=false,allowS
   const v=await repository.action(salon,'active');if(!v||v.policy.synthetic&&!allowSynthetic)return {status:'pricing_unconfigured'};
   const context=v.policy.schema===2&&quoteContext?await quoteContext(salon,{conversationId,input,policy:v.policy}):{};
   // Public/customer fields can never assert completed visits, tax or coverage.
-  const terms=calculate(v.policy,input,{completedVisits:context?.completedVisits,coverageVerified:context?.coverageVerified});if(terms.status!=='quoted')return terms;
+  const terms=calculate(v.policy,input,{completedVisits:context?.completedVisits,coverageVerified:context?.coverageVerified,operatingMode:context?.operatingMode});if(terms.status!=='quoted')return terms;
   return repository.action(salon,'issue',{conversation_id:conversationId,request_id:requestId,version_id:v.id,input_hash:hash(input),scope_revision:state.revision,terms});
  }};
 }

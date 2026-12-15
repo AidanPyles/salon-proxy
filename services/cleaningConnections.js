@@ -35,7 +35,7 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
  const requireBookingMode=async()=>{if(await isWaitlist())throw fail('CLEANING_WAITLIST_ONLY',409);};
  const repository=createRepository(supabase),pricing=createPricingRepository(supabase),chatRepository=createChatRepository(supabase);
  const leadContext=async s=>{scope(s);return (await action('lead',{conversation_id:s.conversationId})).lead;};
- const serviceArea=async(s,address)=>{scope(s);const active=await pricing.action(salon,'active');return require('./cleaningAddress').coverageStatus(address,active?.policy?.coverage).eligible;};
+ const serviceArea=async(s,address,options={})=>{scope(s);const active=await pricing.action(salon,'active');return require('./cleaningAddress').coverageStatus(address,active?.policy?.coverage,options).eligible;};
  async function constraints(s,t){scope(s);const evidence=await action('jobs');if(!evidence.complete)return {...evidence,busy:[]};
   const start=new Date(Date.parse(t.start_at)-86400000).toISOString(),end=new Date(Date.parse(t.end_at)+86400000).toISOString();return {...evidence,...await backend('calendar/busy',{start,end})};}
  const availability={constraints,async list(s,t){scope(s);if(!t.scheduling?.availabilityConfirmed)return [];

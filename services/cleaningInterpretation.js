@@ -60,9 +60,9 @@ function validateInterpretation(proposal,message,prior,question){
  if(changed||pending.length||issues.length||proposal.conditional===true)if(['quote_accept','booking_approve','waitlist_accept'].includes(intent))intent='unclear';
  return {patch,pending,intent,issues,changed,slot_id:typeof proposal.slot_id==='string'&&proposal.slot_id?proposal.slot_id:null,conditional:proposal.conditional!==false};
 }
-function clarification(result,missing,known={}){
+function clarification(result,missing,known={},mode='booking'){
  const field=result.pending?.find(k=>missing.includes(k));
- if(field==='serviceAddress')return require('./cleaningAddress').addressQuestionFor(known.serviceAddress);
+ if(field==='serviceAddress')return require('./cleaningAddress')[mode==='waitlist'?'coverageQuestionFor':'addressQuestionFor'](known.serviceAddress);
  if(field==='condition')return 'Is the buildup everyday dirt, or will it need heavy scrubbing or special treatment?';
  if(field)return questions[field]||'Could you clarify that detail so I can quote it accurately?';
  return null;

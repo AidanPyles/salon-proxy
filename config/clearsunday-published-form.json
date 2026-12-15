@@ -49,12 +49,12 @@
       "Every four weeks"
     ],
     "extras": [
-      "Inside oven",
-      "Inside refrigerator",
-      "Inside cabinets & drawers",
-      "Interior windows",
-      "Change bed linens â€” $20 total per visit (clean linens supplied; no laundry)",
-      "No extras needed."
+      "Inside oven — $40 each",
+      "Inside refrigerator — $40 each",
+      "Inside cabinets & drawers — $15 per cabinet compartment / $8 per drawer",
+      "Interior windows — $20 per opening",
+      "Change bed linens — $20 total per visit",
+      "No extras needed"
     ]
   },
   "contact": {
@@ -95,6 +95,23 @@
     "Change bed linens â€” $20 total per visit (clean linens supplied; no laundry)": [
       "change_bed_linens"
     ],
-    "No extras needed.": []
+    "No extras needed.": [],
+    "Inside oven — $40 each": [
+      "inside_oven"
+    ],
+    "Inside refrigerator — $40 each": [
+      "inside_refrigerator"
+    ],
+    "Inside cabinets & drawers — $15 per cabinet compartment / $8 per drawer": [
+      "interior_cabinets",
+      "interior_drawers"
+    ],
+    "Interior windows — $20 per opening": [
+      "windows"
+    ],
+    "Change bed linens — $20 total per visit": [
+      "change_bed_linens"
+    ],
+    "No extras needed": []
   }
 }
