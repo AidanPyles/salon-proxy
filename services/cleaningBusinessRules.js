@@ -116,6 +116,8 @@ function evaluate(p,i,context={}){
   service_name:service.name,service_scope:service.scope,exclusions:p.rules.exclusions,price_terms:p.rules.priceTerms,pricing_schema:2,size_range:range,
   payment_terms:p.rules.payments==='manual_stripe_invoice_after_completion'?{method:'manual_stripe_invoice',invoice_after:'confirmed_cleaning_completion',payment_due:'same_day',automatic_collection:false,tracking:'stripe'}:null,
   discount_evidence:{completed_visits:eligible?context.completedVisits:null,applied:!!discount,frequency:i.frequencyCode},
-  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:{...structuredClone(i),extras:extras.map(e=>e.code),requestedExtras:structuredClone(i.extras),serviceAddress:a.address}};
+  // Keep the exact authorized scope snapshot: the database compares it at issue.
+  // Purchased extras belong in the breakdown; excluded requests remain in inputs.
+  breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:{...structuredClone(i),serviceAddress:a.address}};
 }
 module.exports={validateBusinessPolicy,evaluate,questions,leadInputs};
