@@ -4,10 +4,12 @@ const {fail,hash}=require('./cleaningPricing');
 const {mergeScopeInput}=require('./cleaningCustomerAnswers');
 const {questions}=require('./cleaningBusinessRules');
 const extraRules=require('./cleaningExtras');
-const FIELDS=[...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
+const ADDRESS_FIELDS={addressLine1:'line1',addressUnit:'unit',addressCity:'city',addressState:'state',addressPostalCode:'postalCode'};
+const FIELDS=[...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 function valid(field,v){
+ if(ADDRESS_FIELDS[field])return field==='addressUnit'&&v===null||typeof v==='string'&&v.trim().length>0&&v.length<=160;
  if(v===null)return true; // Explicit uncertainty invalidates an obsolete answer.
  if(['bedrooms','fullBathrooms','halfBathrooms'].includes(field))return integer(v);
  if(Object.values(extraRules.counts).includes(field))return integer(v,['cabinetCount','drawerCount'].includes(field)?0:1);
@@ -27,21 +29,29 @@ function valid(field,v){
 function validateInterpretation(proposal,message,prior,question){
  const issues=[],patch={},pending=[];
  if(!proposal||typeof proposal!=='object'||proposal.message_text!==message.body||!Array.isArray(proposal.fields)||proposal.fields.length>40||!INTENTS.includes(proposal.intent))return {patch,pending:[],intent:'unclear',issues:['interpretation_required'],slot_id:null};
+ const mixedAddress=proposal.fields.some(x=>x?.field==='serviceAddress')&&proposal.fields.some(x=>ADDRESS_FIELDS[x?.field]);
  const seen=new Set();
  for(const item of proposal.fields){
   const field=item?.field;
+  if(mixedAddress&&(field==='serviceAddress'||ADDRESS_FIELDS[field])){if(!issues.includes('mixed_address_candidates'))issues.push('mixed_address_candidates');continue;}
   if(!FIELDS.includes(field)||seen.has(field)){issues.push('invalid_or_duplicate_field');continue;}seen.add(field);
   if(typeof item.evidence!=='string'||!item.evidence.trim()||!message.body.includes(item.evidence)){issues.push('ungrounded_field');continue;}
   if(item.contextual===true&&!question){issues.push('undelivered_context');continue;}
   if(!['clear','ambiguous'].includes(item.certainty)){issues.push('invalid_certainty');continue;}
   let value;try{value=JSON.parse(item.value_json);}catch{issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
+  if(ADDRESS_FIELDS[field]){
+   const key=ADDRESS_FIELDS[field];const address={...(patch.serviceAddress??prior.serviceAddress??{})};
+   if(item.certainty==='ambiguous'||!valid(field,value)){delete address[key];pending.push('serviceAddress');if(item.certainty!=='ambiguous')issues.push('invalid_value');}
+   else address[key]=value;
+   patch.serviceAddress=require('./cleaningAddress').defaultServiceState(address);continue;
+  }
   if(item.certainty==='ambiguous'){patch[field]=null;pending.push(field);continue;}
   if(!valid(field,value)){issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
   patch[field]=field==='serviceAddress'&&value!==null?require('./cleaningAddress').defaultServiceState({...prior.serviceAddress,...value}):value;
  }
  // Removing requested extras requires an explicit response to the exact delivered exclusion offer.
  const excluded=patch.excludedExtras;
- if(excluded){const newly=excluded.filter(c=>!prior.excludedExtras?.includes(c));if(newly.length&&question!==extraRules.exclusionQuestion(newly)){delete patch.excludedExtras;issues.push('exclusion_agreement_required');}}
+ if(excluded){const newly=excluded.filter(c=>!prior.excludedExtras?.includes(c));if(newly.length&&question!==extraRules.exclusionQuestion(newly,prior)){delete patch.excludedExtras;issues.push('exclusion_agreement_required');}}
  if(patch.extras&&prior.extras?.some(c=>!patch.extras.includes(c))){delete patch.extras;issues.push('requested_extra_cannot_disappear');}
  let intent=proposal.intent;
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
@@ -50,8 +60,9 @@ function validateInterpretation(proposal,message,prior,question){
  if(changed||pending.length||issues.length||proposal.conditional===true)if(['quote_accept','booking_approve','waitlist_accept'].includes(intent))intent='unclear';
  return {patch,pending,intent,issues,changed,slot_id:typeof proposal.slot_id==='string'&&proposal.slot_id?proposal.slot_id:null,conditional:proposal.conditional!==false};
 }
-function clarification(result,missing){
+function clarification(result,missing,known={}){
  const field=result.pending?.find(k=>missing.includes(k));
+ if(field==='serviceAddress')return require('./cleaningAddress').addressQuestionFor(known.serviceAddress);
  if(field==='condition')return 'Is the buildup everyday dirt, or will it need heavy scrubbing or special treatment?';
  if(field)return questions[field]||'Could you clarify that detail so I can quote it accurately?';
  return null;

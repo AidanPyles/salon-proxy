@@ -48,5 +48,5 @@ function parseAddressReply(body){
  try{return normalizeAddress({line1:m[1],unit:/^(none|no unit)$/i.test(m[2])?null:m[2],city:m[3],state:m[4],postalCode:m[5]});}catch{return null;}
 }
 const addressQuestion="What's the full cleaning address, including the unit if there is one? Please let me know if there's no unit.";
-function addressQuestionFor(value){const a=addressStatus(value);const labels={line1:'street address',unit:'unit (or confirm there is no unit)',city:'mailing city',state:'state',postalCode:'ZIP code'};return a.missing.length?"What's the "+a.missing.map(k=>labels[k]).join(', ')+"?":addressQuestion;}
+function addressQuestionFor(value){const a=addressStatus(value);if(a.missing.length===1&&a.missing[0]==='unit')return 'Is there a unit or apartment number, or is there no unit?';const labels={line1:'street address',unit:'unit (or confirm there is no unit)',city:'mailing city',state:'state',postalCode:'ZIP code'};return a.missing.length?"What's the "+a.missing.map(k=>labels[k]).join(', ')+"?":addressQuestion;}
 module.exports={defaultServiceState,addressStatus,normalizeAddress,formatAddress,parseAddressReply,addressQuestion,addressQuestionFor,coverageStatus};

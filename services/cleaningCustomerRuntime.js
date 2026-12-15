@@ -48,7 +48,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    if(interpreted?.result.intent==='revoke_consent')throw fail('CLEANING_HANDLING_BLOCKED',403);
    if(interpreted?.escalated){const r={status:'owner_review',reason:'interpretation_review',clarification_question:"Our team needs to help clarify your request. No appointment is confirmed; we'll keep your details for review."};await operations.savePlan(s,{body:r.clarification_question});return r;}
    if(interpreted&&(interpreted.result.changed||interpreted.result.pending.length)&&name!=='get_lead_context'){
-    const r=await services.execute('get_lead_context',input);r.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,r.missing_fields)||r.clarification_question;
+    const r=await services.execute('get_lead_context',input);r.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,r.missing_fields,r.known_answers)||r.clarification_question;
     await operations.savePlan(s,r.missing_fields.length?{body:r.clarification_question}:{body:'Your details have changed. I need to prepare a new quote before you approve it.'});
     return {...r,status:'scope_updated'};
    }
@@ -69,7 +69,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   }
   if(interpretation&&name==='calculate_cleaning_quote'){
    const record=await interpretation.read(s);
-   if(record?.result.pending.length||record?.result.issues.length){const r={status:'missing_information',missing_fields:record.result.pending,clarification_question:require('./cleaningInterpretation').clarification(record.result,record.result.pending)||'Could you clarify that last detail before I calculate the price?'};await operations.savePlan(s,{body:r.clarification_question});return r;}
+   if(record?.result.pending.length||record?.result.issues.length){const known=(await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId})).input;const r={status:'missing_information',missing_fields:record.result.pending,clarification_question:require('./cleaningInterpretation').clarification(record.result,record.result.pending,known)||'Could you clarify that last detail before I calculate the price?'};await operations.savePlan(s,{body:r.clarification_question});return r;}
   }
   let result;try{
    const mode=await operatingMode();
@@ -94,7 +94,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(interpretation&&name==='get_lead_context'&&interpreted){
    result.missing_fields=[...new Set([...(result.missing_fields||[]),...interpreted.result.pending])];
    if(interpreted.result.issues.length&&!result.missing_fields.length)result.missing_fields=['interpretation'];
-   result.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,result.missing_fields)||result.clarification_question||'Could you clarify that last detail before I calculate the price?';
+   result.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,result.missing_fields,result.known_answers)||result.clarification_question||'Could you clarify that last detail before I calculate the price?';
   }
   result.operating_mode=await operatingMode();
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
