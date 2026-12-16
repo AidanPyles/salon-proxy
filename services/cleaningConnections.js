@@ -97,7 +97,7 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
   if(runtimeEnabled){for(const pending of await action('pending')){
    const receipt=await action('claim',{intake_id:pending.intake_id});if(!receipt.claimed)continue;
    let prepared;try{
-    if(waitlistMode&&receipt.reconsent_verified)await pricing.action(salon,'scope',{conversation_id:receipt.conversation_id,input:require('./cleaningBusinessRules').leadInputs(receipt.lead)});
+    if(waitlistMode&&(receipt.reconsent_verified||receipt.returning_request))await pricing.action(salon,'scope',{conversation_id:receipt.conversation_id,input:require('./cleaningBusinessRules').leadInputs(receipt.lead)});
     const capability=randomBytes(32).toString('hex');prepared=await chatRepository.action(salon,receipt.conversation_id,'prepare',{generation:receipt.generation,capability_hash:createHash('sha256').update(capability).digest('hex'),booking_context:{status:'none'}});
     if(!prepared.claimed)throw fail('CLEANING_SESSION_ALREADY_ATTEMPTED');
     const state=await repository.action(salon,receipt.conversation_id,'get');if(state.state.mode!=='ai'||state.state.suppressed||!state.state.consent_verified||state.state.generation!==receipt.generation)throw fail('CLEANING_SESSION_INELIGIBLE');

@@ -28,10 +28,11 @@ function createWaitlistAi({repository,approval,operations,interpretation}){
     const decision=await approval.acceptQuote(s,q);
     const record=interpretation?await interpretation.read(s):null;
     const intent=interpretation?(record?.message_id===message.id&&record.result.intent==='quote_decline'?'declined':'clarify'):quoteInterestIntent(message.body);
+    const enrolled=c.entry.status==='interested'&&c.entry.update_consent_evidence!=null;
     if(decision.status==='approved'){
-     outcome='price_interested';body=OFFER;
+     outcome='price_interested';body=enrolled?"Thanks! You're already on our waitlist. No appointment is booked.":OFFER;
     }else if(intent==='declined'){
-     outcome='price_declined';body="Thanks for letting us know. You haven't been added to the waitlist.";
+     outcome='price_declined';body=enrolled?"Thanks for letting us know. You're still on our waitlist.":"Thanks for letting us know. You haven't been added to the waitlist.";
     }else return {...decision,clarification_question:INTEREST_QUESTION};
    }
    await call(s,'ai_response',{quote_id:q.id,message_id:message.id,message_body:message.body,expected_stage:c.entry.stage,outcome});
