@@ -5,7 +5,8 @@ const {mergeScopeInput}=require('./cleaningCustomerAnswers');
 const {questions}=require('./cleaningBusinessRules');
 const extraRules=require('./cleaningExtras');
 const ADDRESS_FIELDS={addressLine1:'line1',addressUnit:'unit',addressCity:'city',addressState:'state',addressPostalCode:'postalCode'};
-const FIELDS=[...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
+const recurring=require('./cleaningRecurring');
+const FIELDS=[...recurring.fields,...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 function valid(field,v){
@@ -18,6 +19,7 @@ function valid(field,v){
  if(field==='sizeSqFt')return integer(v,1,1000000);
  if(field==='bathroomTotal')return typeof v==='number'&&v>=0&&v<=100&&Number.isInteger(v*2);
  if(['wholeHome','cleanLinensProvided','refrigeratorWillBeEmpty'].includes(field))return typeof v==='boolean';
+ if(recurring.fields.includes(field))return recurring.valid(field,v);
  if(field==='condition')return ['ordinary','substantial_buildup','unusual_conditions'].includes(v);
  if(field==='serviceCode')return ['standard','deep'].includes(v);
  if(field==='frequencyCode')return ['one_time','weekly','every_two_weeks','every_four_weeks'].includes(v);
@@ -64,6 +66,7 @@ function validateInterpretation(proposal,message,prior,question){
  // Preserve other answers when the customer has not clarified the condition.
  if(askingCondition&&prior.condition==null&&patch.condition==null&&
     ['information','unclear','question'].includes(intent)&&!pending.includes('condition'))pending.push('condition');
+ recurring.qualify({patch,prior,question,proposal,message,issues,pending});
  // Scope corrections and unresolved facts cannot simultaneously authorize terms.
  const changed=Object.keys(patch).some(k=>hash(prior[k]??null)!==hash(patch[k]));
  if(changed||pending.length||issues.length||proposal.conditional===true)if(['quote_accept','booking_approve','waitlist_accept'].includes(intent))intent='unclear';
@@ -73,6 +76,9 @@ function clarification(result,missing,known={},mode='booking'){
  const field=result.pending?.find(k=>missing.includes(k));
  if(field==='serviceAddress')return require('./cleaningAddress')[mode==='waitlist'?'coverageQuestionFor':'addressQuestionFor'](known.serviceAddress);
  if(field==='condition')return questions.conditionDetail;
+ if(field==='initialDeepDecision')return recurring.offer;
+ if(field==='ongoingServiceCode')return recurring.clarifyDeep;
+ if(field==='ongoingExtras')return 'Which extras should repeat, and how many of each on later visits?';
  if(field)return questions[field]||'Could you clarify that detail so I can quote it accurately?';
  return null;
 }

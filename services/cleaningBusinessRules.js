@@ -66,7 +66,12 @@ function validateBusinessPolicy(p){
   if(!Array.isArray(p.rules.pendingExtras)||p.rules.pendingExtras.some(e=>!e||typeof e.code!=='string'||e.automaticQuotingEnabled!==false||e.priceCents!==null||!int(e.minutesPerBed,1,1440)||typeof e.durationConfirmed!=='boolean'||typeof e.scope!=='string'||!p.rules.reviewRequests.includes(e.code)||p.extras.some(x=>x.code===e.code)))throw fail('CLEANING_PENDING_EXTRA_NOT_APPROVED');
  }
 }
+const recurring=require('./cleaningRecurring');
 function evaluate(p,i,context={}){
+ if(!i||typeof i!=='object'||Array.isArray(i))throw fail('CLEANING_INVALID_INPUT');
+ return recurring.evaluate(p,i,context,evaluateVisit);
+}
+function evaluateVisit(p,i,context){
  const allowed=[...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
  if(!i||Object.keys(i).some(k=>!allowed.includes(k)))throw fail('CLEANING_INVALID_INPUT');
  if(i.reviewFlags!==undefined&&(!Array.isArray(i.reviewFlags)||i.reviewFlags.some(x=>typeof x!=='string')))throw fail('CLEANING_INVALID_INPUT');
@@ -109,7 +114,7 @@ function evaluate(p,i,context={}){
  const bathroomMinutes=whole*service.bathroomAdjustment.wholeMinutes+half*service.bathroomAdjustment.halfMinutes;
  const extraCents=lines.reduce((n,e)=>n+e.amount_cents,0),base=tier.priceCents+bathroomCents;
  // Round the discounted total (not the discount) to the nearest cent.
- const discounted=discount?Math.floor((base*(10000-discount.basisPoints)+5000)/10000):base;
+ const discounted=discount?recurring.discountedCents(base,discount.basisPoints):base;
  const amount=discounted+extraCents,minutes=Math.ceil((tier.minutes+bathroomMinutes+lines.reduce((n,e)=>n+e.minutes,0))/p.roundMinutes)*p.roundMinutes;
  if(!int(amount)||!int(minutes,1,2880))throw fail('CLEANING_QUOTE_LIMIT');
  return {status:'quoted',currency:'USD',test_only:p.synthetic,amount_cents:amount,required_duration_minutes:minutes,duration_provisional:!p.scheduling.durationsReviewed,flat_rate:true,
