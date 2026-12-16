@@ -9,3 +9,22 @@ test('whole home is the default, explicit partial home is preserved',()=>{assert
 test('arbitrary clear intent needs current-message grounding; prices are not extractable',()=>{const body='That price works for our household';assert.equal(approvalDecision({result:validateInterpretation(p(body,[],'quote_accept'),{body},{})},{kind:'quote'}).status,'approved');assert(validateInterpretation(p(body,[f('price',1,body)]),{body},{}).issues.length);assert(validateInterpretation(p('forged',[],'quote_accept'),{body},{}).issues.length);});
 test('corrections retire conflicting old representations',()=>assert.deepEqual(mergeScopeInput({sizeSqFt:1200,fullBathrooms:2,halfBathrooms:0},{sizeRange:{min:1500,max:1999},bathroomTotal:3.5}),{sizeRange:{min:1500,max:1999},bathroomTotal:3.5}));
 test('invalid area does not discard a valid sibling',()=>{const body='2 full baths and 0 square feet';const r=validateInterpretation(p(body,[f('fullBathrooms',2,'2 full baths'),f('sizeSqFt',0,'0 square feet')]),{body},{});assert.equal(r.patch.fullBathrooms,2);assert.equal(r.patch.sizeSqFt,null);assert(r.issues.length);});
+test('the condition prompt fits the initial disclosure and an ambiguous yes cannot trigger a review',()=>{
+ const {questions}=require('../services/cleaningBusinessRules');
+ const {clarification}=require('../services/cleaningInterpretation');
+ const {smsSegments}=require('../services/cleaningUsage');
+ assert.equal(smsSegments('ClearSunday Cleaning: '+questions.condition+' Reply STOP to opt out.'),2);
+ const body='Yes!';
+ const r=validateInterpretation(p(body,[f('condition','substantial_buildup',body)],'owner_review'),{body},{},questions.condition);
+ assert.equal(r.intent,'unclear');
+ assert.equal(r.patch.condition,null);
+ assert.equal(clarification(r,['condition']),"Which areas need extra scrubbing? Is it a few spots or most of the surface?");
+ assert.equal(validateInterpretation(p(body,[],'quote_accept'),{body},{},'Does this scope and price work for you?').intent,'quote_accept');
+});
+test('a clear exception still reaches review after clarification',()=>{
+ const {questions}=require('../services/cleaningBusinessRules');
+ const body='Thick grease covering most of the kitchen';
+ const result=validateInterpretation(p(body,[f('condition','substantial_buildup',body)],'owner_review'),{body},{},questions.conditionDetail);
+ assert.equal(result.intent,'owner_review');
+ assert.equal(result.patch.condition,'substantial_buildup');
+});

@@ -91,6 +91,11 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    if(error.code!=='GOOGLE_RECONNECT_REQUIRED')throw error;
    result={status:'owner_review',reason:'google_reconnect_required',clarification_question:'I can\'t check the calendar right now. Our team needs to help; your appointment isn\'t confirmed yet.'};
   }
+  if(!interpretation&&name==='get_lead_context'&&result.missing_fields?.[0]==='condition'){
+   const {questions}=require('./cleaningBusinessRules');
+   const last=(await ctx(s)).question;
+   if(last===questions.condition||last===questions.conditionDetail)result.clarification_question=questions.conditionDetail;
+  }
   if(interpretation&&name==='get_lead_context'&&interpreted){
    result.missing_fields=[...new Set([...(result.missing_fields||[]),...interpreted.result.pending])];
    if(interpreted.result.issues.length&&!result.missing_fields.length)result.missing_fields=['interpretation'];

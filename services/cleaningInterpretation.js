@@ -28,6 +28,12 @@ function valid(field,v){
 }
 function validateInterpretation(proposal,message,prior,question){
  const issues=[],patch={},pending=[];
+ const askingCondition=question===questions.condition||question===questions.conditionDetail;
+ // Neither alternative can be chosen by a bare yes/no. Do not let a
+ // confident model guess turn that reply into a hazard, consent or approval.
+ if(askingCondition&&/^(yes|no)[.!?]*$/i.test(message.body.trim())){
+  return {patch:{condition:null},pending:['condition'],intent:'unclear',issues:[],changed:prior.condition!=null,slot_id:null,conditional:true};
+ }
  if(!proposal||typeof proposal!=='object'||proposal.message_text!==message.body||!Array.isArray(proposal.fields)||proposal.fields.length>40||!INTENTS.includes(proposal.intent))return {patch,pending:[],intent:'unclear',issues:['interpretation_required'],slot_id:null};
  const mixedAddress=proposal.fields.some(x=>x?.field==='serviceAddress')&&proposal.fields.some(x=>ADDRESS_FIELDS[x?.field]);
  const seen=new Set();
@@ -55,6 +61,9 @@ function validateInterpretation(proposal,message,prior,question){
  if(patch.extras&&prior.extras?.some(c=>!patch.extras.includes(c))){delete patch.extras;issues.push('requested_extra_cannot_disappear');}
  let intent=proposal.intent;
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
+ // Preserve other answers when the customer has not clarified the condition.
+ if(askingCondition&&prior.condition==null&&patch.condition==null&&
+    ['information','unclear','question'].includes(intent)&&!pending.includes('condition'))pending.push('condition');
  // Scope corrections and unresolved facts cannot simultaneously authorize terms.
  const changed=Object.keys(patch).some(k=>hash(prior[k]??null)!==hash(patch[k]));
  if(changed||pending.length||issues.length||proposal.conditional===true)if(['quote_accept','booking_approve','waitlist_accept'].includes(intent))intent='unclear';
@@ -63,7 +72,7 @@ function validateInterpretation(proposal,message,prior,question){
 function clarification(result,missing,known={},mode='booking'){
  const field=result.pending?.find(k=>missing.includes(k));
  if(field==='serviceAddress')return require('./cleaningAddress')[mode==='waitlist'?'coverageQuestionFor':'addressQuestionFor'](known.serviceAddress);
- if(field==='condition')return 'Is the buildup everyday dirt, or will it need heavy scrubbing or special treatment?';
+ if(field==='condition')return questions.conditionDetail;
  if(field)return questions[field]||'Could you clarify that detail so I can quote it accurately?';
  return null;
 }

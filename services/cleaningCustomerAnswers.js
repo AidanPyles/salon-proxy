@@ -22,11 +22,12 @@ function parseCustomerAnswers(body,question=''){
  const labelled=simple.match(/^(\d+) (full bathrooms?|half bathrooms?|bedrooms?)$/);
  if(labelled&&Number(labelled[1])<=100)return {[labelled[2].startsWith('full')?'fullBathrooms':labelled[2].startsWith('half')?'halfBathrooms':'bedrooms']:Number(labelled[1])};
  if(['fullBathrooms','halfBathrooms','bedrooms','linenBedCount'].includes(field)&&/^\d{1,3}$/.test(simple)&&Number(simple)<=100)return {[field]:Number(simple)};
- if(field==='condition'){
-  if(['no','none','no buildup','ordinary','normal','ordinary condition','no substantial buildup or unusual conditions'].includes(simple))return {condition:'ordinary'};
-  if(['yes','substantial buildup','heavy buildup','severe buildup'].includes(simple))return {condition:'substantial_buildup'};
-  // Unrecognized affirmative/detail stays conservative, never silently ordinary.
-  return {condition:'unusual_conditions'};
+ if(field==='condition'||field==='conditionDetail'){
+  if(['none','no buildup','ordinary','normal','ordinary condition','no substantial buildup or unusual conditions'].includes(simple))return {condition:'ordinary'};
+  if(['substantial buildup','heavy buildup','severe buildup'].includes(simple))return {condition:'substantial_buildup'};
+  // The compatibility parser cannot infer severity from a yes/no or vague reply.
+  if(/\b(mold|hoarding|hazardous waste|pest contamination)\b/i.test(simple))return {condition:'unusual_conditions'};
+  return {condition:null};
  }
  if(['wholeHome','refrigeratorWillBeEmpty','cleanLinensProvided'].includes(field)){
   if(['yes','yes it will','yes, the whole home'].includes(simple))return {[field]:true};
