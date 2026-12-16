@@ -18,7 +18,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
   let s=await scope(input);
   if(name==='request_owner_review'){
    if(!operations)throw fail('CLEANING_REVIEW_UNAVAILABLE',503);
-   const receipt=await operations.record(s,{kind:'owner_review',code:'CUSTOMER_REQUEST',operation:await evidence.quoteRequestId(s)});
+   const receipt=await operations.record(s,{kind:'owner_review',code:'CUSTOMER_REQUEST',issue:'owner_requested',operation:await evidence.quoteRequestId(s)});
    return {status:'requested',review_id:receipt.id};
   }
   if(name==='get_lead_context'){const lead=await leadContext(s),active=await repository.action(s.salonId,'active');let state;try{state=await action(s,'scope_get');}catch(e){if(e.code!=='CLEANING_SCOPE_REQUIRED')throw e;state=await action(s,'scope',{input:active?.policy?.schema===2?require('./cleaningBusinessRules').leadInputs(lead):lead.quoteInputs});}
@@ -43,7 +43,7 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
    const state=await action(s,'scope_get');
    if(requireAddress&&await operatingMode()!=='waitlist'){
     const a=require('./cleaningAddress').addressStatus(state.input.serviceAddress);
-    if(!a.complete)return {status:'owner_review',reason:'incomplete_service_address',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestionFor(state.input.serviceAddress)};
+    if(!a.complete)return {status:'missing_information',reason:'incomplete_service_address',missing_fields:['serviceAddress'],clarification_question:require('./cleaningAddress').addressQuestionFor(state.input.serviceAddress)};
     if(!serviceArea||await serviceArea(s,a.address)!==true)return {status:'owner_review',reason:'service_area_unconfirmed'};
    }
    const q=await pricing.quote(s.salonId,{conversationId:s.conversationId,requestId:await evidence.quoteRequestId(s),input:state.input,expectedScopeRevision:input.scope_revision});return q.id?terms(q):q;
@@ -95,9 +95,17 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
  return {async execute(name,input){
   try{
    const r=await execute(name,input);
-   const addressMissing=r?.missing_fields?.includes('serviceAddress');
-   if(operations&&(addressMissing||['owner_review','pricing_unconfigured','uncertain','conflict','unavailable'].includes(r?.status))){
-    const s=await scope(input),review=addressMissing||['owner_review','pricing_unconfigured'].includes(r.status);await operations.record(s,{kind:review?'owner_review':r.status==='uncertain'?'booking_uncertain':'booking_failed',code:review?'REVIEW_REQUIRED':r.status==='uncertain'?'OUTCOME_UNCERTAIN':'NO_AVAILABLE_SLOT',operation:input.approval_id||input.quote_id||await evidence.quoteRequestId(s)});
+   // A missing answer is a normal clarification. An explicit business exception
+   // still wins even when there are other fields left to collect.
+   if(operations&&['owner_review','pricing_unconfigured','uncertain','conflict','unavailable'].includes(r?.status)){
+    const s=await scope(input),review=['owner_review','pricing_unconfigured'].includes(r.status);
+    const qualification=review&&['get_lead_context','calculate_cleaning_quote'].includes(name);
+    await operations.record(s,{
+     kind:review?'owner_review':r.status==='uncertain'?'booking_uncertain':'booking_failed',
+     code:review?'REVIEW_REQUIRED':r.status==='uncertain'?'OUTCOME_UNCERTAIN':'NO_AVAILABLE_SLOT',
+     operation:qualification?await evidence.quoteRequestId(s):input.approval_id||input.quote_id||await evidence.quoteRequestId(s),
+     ...(qualification?{issue:r.reason||r.status}:{})
+    });
    }return r;
   }catch(error){
    // Never retain provider bodies, customer text or model-supplied reason strings.
