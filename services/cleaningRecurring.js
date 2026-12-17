@@ -3,6 +3,8 @@
 const {counts,names,scopes}=require('./cleaningExtras');
 const frequencies={weekly:'weekly',every_two_weeks:'every two weeks',every_four_weeks:'every four weeks'};
 const offer="For the areas that need extra scrubbing, I'd recommend a deep clean for the first visit, then standard cleaning. Would you like to start that way?";
+const singleOffer="For the areas that need extra scrubbing, I'd recommend a deep clean. Would you like to switch to deep cleaning for this visit?";
+const recommendation=freq=>freq==='one_time'?singleOffer:offer;
 const clarifyDeep="Would you like deep cleaning every visit, or just the first time with standard cleaning after that?";
 const fields=['initialDeepRecommended','initialDeepDecision','ongoingServiceCode','ongoingExtras'];
 const own=(obj,key)=>Object.hasOwn(obj,key);
@@ -17,12 +19,18 @@ function valid(field,value){
 }
 function qualify({patch,prior,question,proposal,message,issues,pending}){
  const freq=patch.frequencyCode??prior.frequencyCode;
- if(!own(frequencies,freq)){
-  for(const k of fields)delete patch[k];
-  return;
+ const recurring=own(frequencies,freq);
+ const condition=own(patch,'condition')?patch.condition:prior.condition;
+ if(!recurring){
+  delete patch.ongoingServiceCode;delete patch.ongoingExtras;
+  if(freq!=='one_time'||condition!=='supported_buildup'&&prior.condition!=='supported_buildup'){
+   delete patch.initialDeepDecision;delete patch.initialDeepRecommended;
+   if(prior.serviceCode==='standard'&&patch.serviceCode==='deep'&&own(patch,'condition'))delete patch.serviceCode;
+   return;
+  }
  }
  const selected=prior.serviceCode??patch.serviceCode;
- const offered=question===offer&&prior.initialDeepRecommended===true&&prior.serviceCode==='standard'&&!prior.initialDeepDecision;
+ const offered=question===recommendation(prior.frequencyCode)&&freq===prior.frequencyCode&&condition===prior.condition&&(prior.initialDeepRecommended===true||prior.condition==='supported_buildup')&&prior.serviceCode==='standard'&&!prior.initialDeepDecision;
  // The answer to our follow-up selects later visits only.
  if(question===clarifyDeep&&prior.serviceCode==='deep'){
   if(!patch.ongoingServiceCode&&patch.serviceCode)patch.ongoingServiceCode=patch.serviceCode;
@@ -35,18 +43,27 @@ function qualify({patch,prior,question,proposal,message,issues,pending}){
   delete patch.serviceCode;
   patch.initialDeepRecommended=true;
  }
+ // Derive the recommendation from the classification. A routine answer
+ // cannot manufacture an offer, and the model cannot waive an upgrade.
+ if(selected==='standard'&&!prior.initialDeepDecision){
+  if(condition==='supported_buildup')patch.initialDeepRecommended=true;
+  else if(own(patch,'condition')){
+   delete patch.initialDeepRecommended;
+   if(prior.initialDeepRecommended)patch.initialDeepRecommended=false;
+  }
+ }
  const choice=patch.initialDeepDecision;
  if(choice){
   const clear=offered&&message.id&&proposal.conditional===false&&!issues.length&&!pending.length&&
    ['information','quote_accept','quote_decline'].includes(proposal.intent)&&
    !(choice==='accepted'&&proposal.intent==='quote_decline')&&!(choice==='declined'&&proposal.intent==='quote_accept')&&
    !['serviceCode','frequencyCode','ongoingServiceCode'].some(k=>own(patch,k)&&patch[k]!==prior[k]&&!(k==='ongoingServiceCode'&&patch[k]==='standard'));
-  if(!clear){delete patch.initialDeepDecision;if(!offered&&selected==='standard')patch.initialDeepRecommended=true;}
+  if(!clear){delete patch.initialDeepDecision;if(!offered&&selected==='standard'&&condition==='supported_buildup')patch.initialDeepRecommended=true;}
   else {
    patch.initialDeepRecommended=true;
    patch.deepDecisionMessage=message.id;
    patch.serviceCode=choice==='accepted'?'deep':'standard';
-   patch.ongoingServiceCode=prior.ongoingServiceCode||'standard';
+   if(recurring)patch.ongoingServiceCode=prior.ongoingServiceCode||'standard';
   }
  }
  if(prior.initialDeepDecision&&patch.serviceCode&&patch.serviceCode!==prior.serviceCode){
@@ -64,10 +81,11 @@ function evaluate(policy,input,context,single){
  const first=single(policy,base,context);
  if(first.status!=='quoted')return first;
  const frequency=base.frequencyCode;
- if(!own(frequencies,frequency))return {...first,inputs:{...structuredClone(input),...first.inputs}};
+ const question=recommendation(frequency);
  if(initialDeepDecision&&(!deepDecisionMessage||!valid('initialDeepDecision',initialDeepDecision)||
-   (initialDeepDecision==='accepted')!==(base.serviceCode==='deep')))return ask('initialDeepDecision',offer);
- if(base.serviceCode==='standard'&&initialDeepRecommended&&!initialDeepDecision)return ask('initialDeepDecision',offer);
+   (initialDeepDecision==='accepted')!==(base.serviceCode==='deep')))return ask('initialDeepDecision',question);
+ if(base.serviceCode==='standard'&&(initialDeepRecommended||base.condition==='supported_buildup')&&!initialDeepDecision)return ask('initialDeepDecision',question);
+ if(!own(frequencies,frequency))return {...first,inputs:{...structuredClone(input),...first.inputs}};
  // The settings calculator previews the operator's selected service.
  // Both customer flows pass operatingMode, including their qualification previews.
  const previewOnly=context.mode==='preview'&&!context.operatingMode;
@@ -99,4 +117,4 @@ function evaluate(policy,input,context,single){
  return {...first,inputs:{...structuredClone(input),...first.inputs},recurring_plan};
 }
 function discountedCents(cents,bps){return Math.floor((cents*(10000-bps)+5000)/10000);}
-module.exports={fields,valid,qualify,evaluate,offer,clarifyDeep,frequencies,discountedCents};
+module.exports={fields,valid,qualify,evaluate,offer,singleOffer,recommendation,clarifyDeep,frequencies,discountedCents};

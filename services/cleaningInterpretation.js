@@ -7,6 +7,7 @@ const extraRules=require('./cleaningExtras');
 const ADDRESS_FIELDS={addressLine1:'line1',addressUnit:'unit',addressCity:'city',addressState:'state',addressPostalCode:'postalCode'};
 const recurring=require('./cleaningRecurring');
 const FIELDS=[...recurring.fields,...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
+const CONDITIONS=['ordinary','supported_buildup','unclear_severity','unsupported_condition'];
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 function valid(field,v){
@@ -20,7 +21,7 @@ function valid(field,v){
  if(field==='bathroomTotal')return typeof v==='number'&&v>=0&&v<=100&&Number.isInteger(v*2);
  if(['wholeHome','cleanLinensProvided','refrigeratorWillBeEmpty'].includes(field))return typeof v==='boolean';
  if(recurring.fields.includes(field))return recurring.valid(field,v);
- if(field==='condition')return ['ordinary','substantial_buildup','unusual_conditions'].includes(v);
+ if(field==='condition')return CONDITIONS.includes(v)||['substantial_buildup','unusual_conditions'].includes(v);
  if(field==='serviceCode')return ['standard','deep'].includes(v);
  if(field==='frequencyCode')return ['one_time','weekly','every_two_weeks','every_four_weeks'].includes(v);
  if(['extras','reviewFlags','excludedExtras','unsupportedExtras'].includes(field))return Array.isArray(v)&&v.length<=20&&v.every(x=>typeof x==='string'&&x.length>0&&x.length<=100)&&new Set(v).size===v.length;
@@ -30,11 +31,11 @@ function valid(field,v){
 }
 function validateInterpretation(proposal,message,prior,question){
  const issues=[],patch={},pending=[];
- const askingCondition=question===questions.condition||question===questions.conditionDetail;
+ const askingCondition=question===questions.condition||question===questions.conditionDetail||question===questions.conditionSeverity;
  // Neither alternative can be chosen by a bare yes/no. Do not let a
  // confident model guess turn that reply into a hazard, consent or approval.
  if(askingCondition&&/^(yes|no)[.!?]*$/i.test(message.body.trim())){
-  return {patch:{condition:null},pending:['condition'],intent:'unclear',issues:[],changed:prior.condition!=null,slot_id:null,conditional:true};
+  return {patch:{condition:prior.condition==='unclear_severity'?'unclear_severity':null},pending:['condition'],intent:'unclear',issues:[],changed:prior.condition!=null,slot_id:null,conditional:true};
  }
  if(!proposal||typeof proposal!=='object'||proposal.message_text!==message.body||!Array.isArray(proposal.fields)||proposal.fields.length>40||!INTENTS.includes(proposal.intent))return {patch,pending:[],intent:'unclear',issues:['interpretation_required'],slot_id:null};
  const mixedAddress=proposal.fields.some(x=>x?.field==='serviceAddress')&&proposal.fields.some(x=>ADDRESS_FIELDS[x?.field]);
@@ -53,6 +54,11 @@ function validateInterpretation(proposal,message,prior,question){
    else address[key]=value;
    patch.serviceAddress=require('./cleaningAddress').defaultServiceState(address);continue;
   }
+  // Keep a described area distinct from a bare yes or an unanswered question.
+  // The authenticated turn retains the original text. Never echo free text in SMS.
+  if(field==='condition'&&(value==='unclear_severity'||(item.certainty==='ambiguous'&&prior.condition==='unclear_severity'))){
+   patch.condition='unclear_severity';pending.push(field);continue;
+  }
   if(item.certainty==='ambiguous'){patch[field]=null;pending.push(field);continue;}
   if(!valid(field,value)){issues.push('invalid_value');patch[field]=null;pending.push(field);continue;}
   patch[field]=field==='serviceAddress'&&value!==null?require('./cleaningAddress').defaultServiceState({...prior.serviceAddress,...value}):value;
@@ -64,7 +70,7 @@ function validateInterpretation(proposal,message,prior,question){
  let intent=proposal.intent;
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
  // Preserve other answers when the customer has not clarified the condition.
- if(askingCondition&&prior.condition==null&&patch.condition==null&&
+ if(askingCondition&&(prior.condition==null||prior.condition==='unclear_severity')&&patch.condition==null&&
     ['information','unclear','question'].includes(intent)&&!pending.includes('condition'))pending.push('condition');
  recurring.qualify({patch,prior,question,proposal,message,issues,pending});
  // Scope corrections and unresolved facts cannot simultaneously authorize terms.
@@ -75,8 +81,8 @@ function validateInterpretation(proposal,message,prior,question){
 function clarification(result,missing,known={},mode='booking'){
  const field=result.pending?.find(k=>missing.includes(k));
  if(field==='serviceAddress')return require('./cleaningAddress')[mode==='waitlist'?'coverageQuestionFor':'addressQuestionFor'](known.serviceAddress);
- if(field==='condition')return questions.conditionDetail;
- if(field==='initialDeepDecision')return recurring.offer;
+ if(field==='condition')return (result.patch?.condition??known.condition)==='unclear_severity'?questions.conditionSeverity:questions.conditionDetail;
+ if(field==='initialDeepDecision')return recurring.recommendation(known.frequencyCode);
  if(field==='ongoingServiceCode')return recurring.clarifyDeep;
  if(field==='ongoingExtras')return 'Which extras should repeat, and how many of each on later visits?';
  if(field)return questions[field]||'Could you clarify that detail so I can quote it accurately?';
@@ -109,7 +115,7 @@ function approvalDecision(record,presentation){
 }
 const schema={type:'object',additionalProperties:false,properties:{
  message_text:{type:'string',description:'Exact latest inbound customer message, never the agent prompt or earlier message. Empty for initial BACKEND_FORM_EVENT.'},
- fields:{type:'array',items:{type:'object',additionalProperties:false,properties:{field:{type:'string',enum:FIELDS},value_json:{type:'string',description:'JSON encoded normalized value. Use null for an ambiguous value; never invent missing facts.'},evidence:{type:'string',description:'Exact contiguous supporting span in message_text, including qualifications/negations.'},certainty:{type:'string',enum:['clear','ambiguous']},contextual:{type:'boolean',description:'True when this answer depends on a preceding question, such as yes; only use the latest delivered question.'}},required:['field','value_json','evidence','certainty','contextual']}},
+ fields:{type:'array',items:{type:'object',additionalProperties:false,properties:{field:{type:'string',enum:FIELDS},value_json:{type:'string',description:'JSON encoded normalized value. For condition, use '+CONDITIONS.join(', ')+'. For unknown facts use null. Never invent missing facts.'},evidence:{type:'string',description:'Exact contiguous supporting span in message_text, including qualifications/negations.'},certainty:{type:'string',enum:['clear','ambiguous']},contextual:{type:'boolean',description:'True when this answer depends on a preceding question, such as yes; only use the latest delivered question.'}},required:['field','value_json','evidence','certainty','contextual']}},
  intent:{type:'string',enum:INTENTS},intent_evidence:{type:'string',description:'Exact supporting span in current message. Interpret in the latest delivered question context, including negation, conditions and corrections.'},
  conditional:{type:'boolean',description:'True when acceptance depends on a new condition, unresolved fact or different terms.'},slot_id:{type:'string',description:'One actual backend offered slot ID resolved unambiguously from current options; empty when unclear or not applicable.'}},required:['message_text','fields','intent','intent_evidence','conditional','slot_id']};
-module.exports={FIELDS,INTENTS,valid,validateInterpretation,clarification,createInterpretation,approvalDecision,schema};
+module.exports={CONDITIONS,FIELDS,INTENTS,valid,validateInterpretation,clarification,createInterpretation,approvalDecision,schema};
