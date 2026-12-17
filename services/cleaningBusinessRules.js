@@ -131,4 +131,4 @@ function evaluateVisit(p,i,context){
   ...(quoteOnly?{quote_only:true,booking_address_required:true,preparation_basis:'requirements_in_quote'}:{}),
   breakdown:{base_cents:tier.priceCents,included_bathrooms:tier.includedBathrooms,excess_bathrooms:excessUnits/2,bathroom_cents:bathroomCents,bathroom_minutes:bathroomMinutes,extras:lines,discount_cents:base-discounted,minimum_adjustment_cents:0},inputs:quoteOnly?structuredClone(i):{...structuredClone(i),serviceAddress:a.address}};
 }
-module.exports={validateBusinessPolicy,evaluate,questions,leadInputs};
+module.exports={validateBusinessPolicy,evaluate,evaluateVisit,questions,leadInputs};

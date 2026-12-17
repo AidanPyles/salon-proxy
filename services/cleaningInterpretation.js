@@ -8,6 +8,7 @@ const ADDRESS_FIELDS={addressLine1:'line1',addressUnit:'unit',addressCity:'city'
 const recurring=require('./cleaningRecurring');
 const FIELDS=[...recurring.fields,...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
 const CONDITIONS=['ordinary','supported_buildup','unclear_severity','unsupported_condition'];
+const {topics}=require('./cleaningQuoteQuestions');
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 function valid(field,v){
@@ -90,11 +91,18 @@ function clarification(result,missing,known={},mode='booking'){
 }
 function createInterpretation({db,operations,pricingRepository}){
  const action=async(s,name,p={})=>{const {data,error}=await db.rpc('cleaning_interpretation_action',{p_salon:s.salonId,p_conversation:s.conversationId,p_generation:s.generation,p_action:name,p_payload:p});if(error)throw fail(/CLEANING_[A-Z_]+/.exec(error.message||'')?.[0]||'CLEANING_INTERPRETATION_UNAVAILABLE',409);return data;};
- return {action,async ingest(s,proposal){
+ return {action,async ingest(s,proposal,awaitingQuote=false){
   const c=await operations.context(s);if(!c.message)return null;
   const existing=await action(s,'get');if(existing)return existing;
   const state=await pricingRepository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});
-  const result=validateInterpretation(proposal,c.message,state.input,c.question);
+  // While a delivered quote is pending, a hypothetical comparison must
+  // not overwrite serviceCode, quantities, or the initial upgrade decision.
+  const inquiry=proposal?.intent==='question'&&proposal.message_text===c.message.body&&
+   typeof proposal.intent_evidence==='string'&&proposal.intent_evidence.trim()&&c.message.body.includes(proposal.intent_evidence)&&
+   awaitingQuote&&Array.isArray(proposal.fields)&&proposal.fields.length<=40&&
+   proposal.fields.every(f=>['serviceCode',...recurring.fields,'frequencyCode','extras','linenBedCount',...Object.values(extraRules.counts)].includes(f?.field));
+  const result=validateInterpretation(inquiry?{...proposal,fields:[]}:proposal,c.message,state.input,c.question);
+  if(result.intent==='question'&&topics.includes(proposal?.question_topic))result.topic=proposal.question_topic;
   result.question_hash=hash(c.question||'');
   const input=['change_booking','owner_review'].includes(result.intent)?state.input:mergeScopeInput(state.input,result.patch);
   return action(s,'save',{message_id:c.message.id,scope_revision:state.revision,input,result});
@@ -116,6 +124,7 @@ function approvalDecision(record,presentation){
 const schema={type:'object',additionalProperties:false,properties:{
  message_text:{type:'string',description:'Exact latest inbound customer message, never the agent prompt or earlier message. Empty for initial BACKEND_FORM_EVENT.'},
  fields:{type:'array',items:{type:'object',additionalProperties:false,properties:{field:{type:'string',enum:FIELDS},value_json:{type:'string',description:'JSON encoded normalized value. For condition, use '+CONDITIONS.join(', ')+'. For unknown facts use null. Never invent missing facts.'},evidence:{type:'string',description:'Exact contiguous supporting span in message_text, including qualifications/negations.'},certainty:{type:'string',enum:['clear','ambiguous']},contextual:{type:'boolean',description:'True when this answer depends on a preceding question, such as yes; only use the latest delivered question.'}},required:['field','value_json','evidence','certainty','contextual']}},
+ question_topic:{type:'string',enum:topics,description:'When the customer asks a question about a pending quote, classify its subject. Use compare_services for cost or scope differences between deep and standard. Never infer a switch or decision from a question.'},
  intent:{type:'string',enum:INTENTS},intent_evidence:{type:'string',description:'Exact supporting span in current message. Interpret in the latest delivered question context, including negation, conditions and corrections.'},
  conditional:{type:'boolean',description:'True when acceptance depends on a new condition, unresolved fact or different terms.'},slot_id:{type:'string',description:'One actual backend offered slot ID resolved unambiguously from current options; empty when unclear or not applicable.'}},required:['message_text','fields','intent','intent_evidence','conditional','slot_id']};
 module.exports={CONDITIONS,FIELDS,INTENTS,valid,validateInterpretation,clarification,createInterpretation,approvalDecision,schema};

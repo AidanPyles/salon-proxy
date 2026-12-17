@@ -40,7 +40,11 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    // form event is not a customer SMS and cannot authorize any action.
    await services.execute('get_lead_context',input);
    await operations.action(s,'begin_visit',{generation:s.generation});
-   try{interpreted=await interpretation.ingest(s,input.interpretation);}catch(error){
+   try{
+    const pending=input.interpretation?.intent==='question'&&waitlistRepository&&await operatingMode()==='waitlist'
+     ?await waitlistRepository.action(s.salonId,'ai_state',{conversation_id:s.conversationId,generation:s.generation}):null;
+    interpreted=await interpretation.ingest(s,input.interpretation,pending?.stage==='quote_interest'&&pending.quote_interest==='pending');
+   }catch(error){
     if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
     const c=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'CUSTOMER_REQUEST',operation:c.message?.id||c.turn_id});
     const r={status:'owner_review',review_id:review.id,reason:'existing_booking_change',clarification_question:'Our team has your change request. Your current booking stays unchanged until we confirm the update.'};await operations.savePlan(s,{body:r.clarification_question});return r;

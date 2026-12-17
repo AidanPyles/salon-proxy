@@ -5,13 +5,14 @@ const codes=new Set(['CUSTOMER_BACKEND_RESPONSE_REQUIRED','CUSTOMER_TOOL_ARGUMEN
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 for(const stage of ['customer_evidence','input_persistence','completion_persistence'])stages.add(stage);
 codes.add('GOOGLE_RECONNECT_REQUIRED');
+for(const code of ['CLEANING_ADDRESS_REQUIRED','CLEANING_ADDRESS_INVALID','CLEANING_STALE_QUOTE','CLEANING_QUOTE_PART_TOO_LONG','CLEANING_QUOTE_PART_LIMIT','CLEANING_INVALID_PRESENTATION','CLEANING_DELIVERY_EVIDENCE_REQUIRED','CLEANING_INVALID_TERMS'])codes.add(code);
 function reportOperationFailure(record,stage,error,correlationId){
  if(!stages.has(stage))return;
  const status=error?.response?.status??error?.status;
  const code=codes.has(error?.code)?error.code:codes.has(error?.message)?error.message:'UNCLASSIFIED_FAILURE';
  const event={phase:'operation_failure',stage,correlationId:uuid(correlationId)?correlationId:randomUUID(),at:new Date().toISOString(),httpStatus:Number.isInteger(status)&&status>=100&&status<=599?status:null,code};
  // SDK status and application rejection status are not interchangeable evidence.
- event.statusSource=event.httpStatus===null?'unavailable':code.startsWith('INBOX_')||code.startsWith('CUSTOMER_')?'application':'provider_or_wrapper';
+ event.statusSource=event.httpStatus===null?'unavailable':code.startsWith('INBOX_')||code.startsWith('CUSTOMER_')||code.startsWith('CLEANING_')?'application':'provider_or_wrapper';
  try{record(event);}catch{/* Evidence failure never grants permission to retry. */}
  return event;
 }

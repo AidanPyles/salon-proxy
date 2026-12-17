@@ -6,7 +6,9 @@ const {renderPresentation}=require('./cleaningApprovalEvidence');
 const INTEREST_QUESTION=require('./cleaningQuoteMessage').QUESTION;
 const OFFER='We don’t have any appointments available right now. Would you like to join our waitlist and receive a text when an opening becomes available?';
 function renderWaitlistQuote(...args){
- if(args[2]==='quote'&&!args[3])return require('./cleaningQuoteMessage').quoteMessage(args[0]);
+ // A clarification still refers to the immutable delivered quote. Never
+ // format a booking address or fall back to a scheduling prompt here.
+ if(args[2]==='quote')return args[3]?(args[4]||INTEREST_QUESTION):require('./cleaningQuoteMessage').quoteMessage(args[0]);
  const body=renderPresentation(...args);
  return body.replace(/Do you accept this quote\?$/,INTEREST_QUESTION);
 }
@@ -27,6 +29,12 @@ function createWaitlistAi({repository,approval,operations,interpretation}){
    }else{
     const decision=await approval.acceptQuote(s,q);
     const record=interpretation?await interpretation.read(s):null;
+    if(record?.message_id===message.id&&record.result.intent==='question'&&decision.status==='not_verified'&&
+       c.entry.stage==='quote_interest'&&c.entry.quote_interest==='pending'&&!record.escalated&&!record.result.changed&&
+       !record.result.pending.length&&!record.result.issues.length){
+     const answer=await require('./cleaningQuoteQuestions').answerQuestion(s,q,record,interpretation);
+     return {status:'not_verified',reason:'quote_question',clarification_question:answer};
+    }
     const intent=interpretation?(record?.message_id===message.id&&record.result.intent==='quote_decline'?'declined':'clarify'):quoteInterestIntent(message.body);
     const enrolled=c.entry.status==='interested'&&c.entry.update_consent_evidence!=null;
     if(decision.status==='approved'){
