@@ -64,6 +64,7 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
    if(c.customer!==p.to||c.sender!==p.from||c.provider_account!==env.TWILIO_ACCOUNT_SID)throw fail('CLEANING_SMS_SCOPE');
    return usage.run({salonId:salon,conversationId:p.conversation},'customer_sms',p.operation,p.body,()=>createTwilioAdapter({client:twilioClient,enabled:true,allowedRecipients:[p.to],maxSends:1,publicBaseUrl:env.PUBLIC_BASE_URL,recordDiagnostic}).send(p));},
   lookup:createTwilioAdapter({client:twilioClient,repository,lookupEnabled:env.INBOX_PROVIDER_EVIDENCE_ENABLED==='true'}).lookup};
+ const reconcileReview=require('./cleaningReviewSession').createReviewReconciler({supabase,salon,apiKey:env.RETELL_API_KEY,fetcher,recordDiagnostic});
  const rawTransport=createRetellTransport({apiKey:env.RETELL_API_KEY,fetcher,recordDiagnostic,timeoutMs:90000,enabled:runtimeEnabled,maxRequests:Number.MAX_SAFE_INTEGER});
  const transport={mode:'external',createChat:async(body,s)=>{if(await isWaitlist()&&!waitlistEnabled)throw fail('CLEANING_TOOLS_DISABLED');return usage.run(s,'chat',s?.operation,undefined,()=>rawTransport.createChat(body));},createChatCompletion:async(body,s)=>{if(await isWaitlist()&&!waitlistEnabled)throw fail('CLEANING_TOOLS_DISABLED');return usage.run(s,'completion',s?.operation,undefined,()=>rawTransport.createChatCompletion(body));}};
  const runtime=require('../messaging/controlledRuntime').createControlledRuntime({enabled:runtimeEnabled,repository,supabase,salonIds:salon?[salon]:[],transport,sms,booking:customerRuntime.booking,cleaningRuntime:customerRuntime,cleaningSalonIds:salon?[salon]:[],recordDiagnostic,
@@ -87,7 +88,16 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
  router.post('/intake',wrap(async p=>{if(Object.keys(p).some(k=>k!=='intake_id')||!/^[-a-f0-9]{36}$/i.test(p.intake_id||''))throw fail('CLEANING_INVALID_REQUEST',400);
   const b=await action('status');if(!b.intake_enabled)throw fail('CLEANING_INTAKE_DISABLED',503);
   const {binding,receipt}=await backend('intake',p);if(receipt.kind!=='normalized_intake'||!receipt.data?.lead||receipt.intakeId!==p.intake_id)throw fail('CLEANING_INTAKE_EVIDENCE_REQUIRED');
-  return action('ingest',{...binding,intake_id:p.intake_id,lead:receipt.data.lead});}));
+  const lead=receipt.data.lead,ev=lead.nativeConsentEvidence;
+  // A delayed delivery or restart can precede the periodic reconciliation.
+  // This check cannot authorize intake. The regular ingest and claim still do that.
+  if(runtimeEnabled&&waitlistEnabled&&b.automation_enabled&&b.operating_mode==='waitlist'&&
+     binding?.source_id===b.sourceId&&binding.tenant_id===b.tenantId&&binding.location_id===b.locationId&&
+     ev?.sourceFunnelId===b.funnelId&&ev.rawChoice===true&&ev.matchesReviewedConfiguration===true&&
+     lead.qualified===true&&lead.submissionId&&lead.submissionId===ev.submissionId){
+   await reconcileReview(lead.phone);
+  }
+  return action('ingest',{...binding,intake_id:p.intake_id,lead});}));
  router.post('/booking',wrap(async p=>{const job=await action('booking',{operation_id:p.operation_id,booking_id:p.booking_id});return {...job,job_details:await detailsAction('get',{booking_id:job.id})};}));
  router.post('/change',wrap(async p=>{if(Object.keys(p).some(k=>!['id','authorize_write'].includes(k)))throw fail('CLEANING_INVALID_REQUEST');return changes.repository.action(salon,p.authorize_write===true?'authorize_write':'get',{id:p.id});}));
  let lastDetailsSync=0;
@@ -107,7 +117,7 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
     const result=await runtime.chatAdapter.initialForm({salonId:salon,conversationId:receipt.conversation_id,sessionId:prepared.session_id,context:{intake_id:receipt.intake_id,answers:receipt.lead.answers,ranges:receipt.lead.ranges}});
     if(result.status==='uncertain'||result.discarded)throw fail('CLEANING_HANDOFF_UNCERTAIN');await action('finish',{intake_id:receipt.intake_id,status:'completed'});
    }catch(e){if(prepared?.claimed)await chatRepository.action(salon,receipt.conversation_id,'fail',{session_id:prepared.session_id});await action('finish',{intake_id:receipt.intake_id,status:'uncertain'});recordDiagnostic({stage:'cleaning_handoff',code:e.code||'CLEANING_HANDOFF_UNCERTAIN',correlationId:receipt.intake_id});}
-  }await runtime.tick();}
+  }await runtime.tick();if(waitlistMode)await reconcileReview();}
   if(!waitlistMode&&bookingEnabled&&(await usage.profile(salon)).mode==='daily'&&Date.now()-lastDetailsSync>=300000){lastDetailsSync=Date.now();await syncConfirmedJobDetails({salon,jobs:await detailsAction('confirmed'),sync:p=>backend('calendar/sync-details',p),record:customerRuntime.operations.record,diagnostic:recordDiagnostic});}
   if(!waitlistMode&&staffEnabled){await staffNotifications.preparePending(salon);for(const id of await action('staff_queue'))await staffNotifications.dispatchOne(salon,id);}
  }finally{running=false;}}
