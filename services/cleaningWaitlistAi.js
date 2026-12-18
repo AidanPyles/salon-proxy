@@ -4,7 +4,7 @@ const {fail}=require('./cleaningPricing');
 const {waitlistIntent,quoteInterestIntent}=require('./cleaningWaitlist');
 const {renderPresentation}=require('./cleaningApprovalEvidence');
 const INTEREST_QUESTION=require('./cleaningQuoteMessage').QUESTION;
-const OFFER='We don’t have any appointments available right now. Would you like to join our waitlist and receive a text when an opening becomes available?';
+const OFFER='We’re not accepting new appointments at the moment. Would you like to join our waitlist? We’ll text you when an opening becomes available.';
 function renderWaitlistQuote(...args){
  // A clarification still refers to the immutable delivered quote. Never
  // format a booking address or fall back to a scheduling prompt here.

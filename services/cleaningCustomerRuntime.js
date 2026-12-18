@@ -76,6 +76,7 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   }
   if(interpretation&&name==='calculate_cleaning_quote'){
    const record=await interpretation.read(s);
+   interpreted=record;
    if(record?.result.pending.length||record?.result.issues.length){const known=(await repository.action(s.salonId,'scope_get',{conversation_id:s.conversationId})).input;const r={status:'missing_information',missing_fields:record.result.pending,clarification_question:require('./cleaningInterpretation').clarification(record.result,record.result.pending,known,await operatingMode())||'Could you clarify that last detail before I calculate the price?'};await operations.savePlan(s,{body:r.clarification_question});return r;}
   }
   let result;try{
@@ -114,14 +115,25 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   result.operating_mode=await operatingMode();
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
   const context=await ctx(s);
-  if(name==='get_lead_context'&&result.operating_mode==='waitlist'&&interpreted&&result.status==='ready'&&result.missing_fields.length){
-   result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question);
+  let explanation;
+  if(result.operating_mode==='waitlist'&&interpreted){
+   const topic=interpreted.result.topic;
+   if(name==='get_lead_context'&&result.status==='ready'&&result.missing_fields.length){
+    const policy=topic?(await repository.action(s.salonId,'active'))?.policy:null;
+    result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question,policy);
+   }
+   if(name==='calculate_cleaning_quote'&&result.status==='quoted'&&['service_scope','coverage','other'].includes(topic)){
+    // The quote itself already includes price, recurrence, invoice and validity.
+    const version=await repository.action(s.salonId,'active');
+    if(version?.id===result.pricing_version)explanation=require('./cleaningQuoteQuestions').qualificationAnswer(topic,version.policy);
+   }
   }
   let prior=await operations.getPlan(s,context.turn_id)||{};
   if(name==='record_cleaning_approval'&&result.status==='not_verified'){
    const p=await createApprovalEvidenceRepository(supabase).action(s,'read',{quote_id:input.quote_id});prior={slotIds:p.presentation.slots.map(v=>v.id)};
   }
   let plan=responsePlan(name,result,input,prior);
+  if(plan.kind==='quote'&&explanation)plan.explanation=explanation;
   if(result.status==='confirmed'&&result.appointment_id){const q=await repository.action(s.salonId,'quote',{conversation_id:s.conversationId,quote_id:input.quote_id}),slot=await repository.action(s.salonId,'slot',{conversation_id:s.conversationId,quote_id:q.id,slot_id:input.slot_id});
    plan={body:`${q.terms.test_only?'TEST ONLY. ':''}Your cleaning is booked for ${appointmentLabel(slot.start_at)} at ${formatAddress(q.terms.inputs.serviceAddress)}. ${moneyLabel(q.terms.amount_cents)}${q.terms.flat_rate?' for the agreed scope':` for ${durationLabel(q.terms.required_duration_minutes)}`}.${paymentLabel(q.terms)} We look forward to helping!`};
   }

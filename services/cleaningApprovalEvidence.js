@@ -118,11 +118,12 @@ function createCustomerApprovalEvidence({repository,pricingRepository,render=ren
   return {status:'approved',message_id:c.message.id,approval:result};
  }
  return {
-  async present(s,{quoteId,slotIds=[],kind,operationId,clarification=false,clarificationQuestion,promptIntent}){
+  async present(s,{quoteId,slotIds=[],kind,operationId,clarification=false,clarificationQuestion,promptIntent,explanation}){
    if(typeof operationId!=='string'||!['quote','booking'].includes(kind)||!Array.isArray(slotIds)||new Set(slotIds).size!==slotIds.length||slotIds.length>10)throw fail('CLEANING_INVALID_PRESENTATION');
    const args={conversation_id:s.conversationId,quote_id:quoteId};const q=await pricingRepository.action(s.salonId,'quote',args);
    const slots=await Promise.all(slotIds.map(slot_id=>pricingRepository.action(s.salonId,'slot',{...args,slot_id})));
-   const body=await render(q,slots,kind,clarification,clarificationQuestion,promptIntent);
+   const rendered=await render(q,slots,kind,clarification,clarificationQuestion,promptIntent);
+   const body=kind==='quote'&&q.terms.quote_only===true&&!clarification&&explanation?explanation+'\n'+rendered:rendered;
    const parts=kind==='quote'&&q.terms.quote_only===true?require('./cleaningQuoteMessage').splitQuoteMessage(body):[body];
    const p=await repository.action(s,'present',{quote_id:q.id,quote_snapshot:snapshot(q),slots:slots.map(slotSnapshot),kind,operation:operationId,body,...(parts.length>1?{parts}:{})});
    return {presentation_id:p.id,operation:operationId,body}; // Already queued through controlled outbox. Do NOT send a second LLM paraphrase.

@@ -8,6 +8,7 @@ const ADDRESS_FIELDS={addressLine1:'line1',addressUnit:'unit',addressCity:'city'
 const recurring=require('./cleaningRecurring');
 const FIELDS=[...recurring.fields,...Object.keys(ADDRESS_FIELDS),...extraRules.fields,'serviceCode','sizeSqFt','sizeRange','bedrooms','bedroomRange','fullBathrooms','halfBathrooms','bathroomTotal','linenBedCount','cleanLinensProvided','condition','wholeHome','extras','frequencyCode','serviceAddress','refrigeratorWillBeEmpty','reviewFlags'];
 const CONDITIONS=['ordinary','supported_buildup','unclear_severity','unsupported_condition'];
+const FIELD_USES=['fact','correction','hypothetical'];
 const {topics}=require('./cleaningQuoteQuestions');
 const INTENTS=['information','quote_accept','quote_decline','slot_select','booking_approve','waitlist_accept','waitlist_decline','question','unclear','owner_review','change_booking','revoke_consent'];
 const integer=(v,min=0,max=100)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -53,6 +54,8 @@ function validateInterpretation(proposal,message,prior,question){
   const field=item?.field;
   if(mixedAddress&&(field==='serviceAddress'||ADDRESS_FIELDS[field])){if(!issues.includes('mixed_address_candidates'))issues.push('mixed_address_candidates');continue;}
   if(!FIELDS.includes(field)||seen.has(field)){issues.push('invalid_or_duplicate_field');continue;}seen.add(field);
+  if(item.use!==undefined&&!FIELD_USES.includes(item.use)){issues.push('invalid_field_use');continue;}
+  if(item.use==='hypothetical')continue;
   if(typeof item.evidence!=='string'||!item.evidence.trim()||!message.body.includes(item.evidence)){issues.push('ungrounded_field');continue;}
   if(item.contextual===true&&!question){issues.push('undelivered_context');continue;}
   if(!['clear','ambiguous'].includes(item.certainty)){issues.push('invalid_certainty');continue;}
@@ -99,13 +102,13 @@ function clarification(result,missing,known={},mode='booking'){
 }
 // Only format prompts for qualification. The actual delivered question remains
 // the evidence for decisions, including upgrades and removing an extra.
-function qualificationPrompt(context,record,last){
+function nextPrompt(context,record,last){
  const {known_answers:known,missing_fields:missing,clarification_question:prompt}=context;
  const {result:r,failures}=record;
  const condition=r.patch.condition;
  if(!failures&&!known.serviceCode&&missing.includes('condition')&&condition==='unclear_severity')
   return severityAck;
- if(!failures&&!known.serviceCode&&!known.compareServices&&missing[0]==='serviceCode'&&condition){
+ if(!failures&&!known.serviceCode&&!known.compareServices&&missing[0]==='serviceCode'&&condition&&!r.topic){
   const advice=condition==='ordinary'
    ?"Thanks for letting me know. Both cleanings include dusting accessible surfaces. Deep cleaning adds detail work on baseboards, doors and cabinet fronts."
    :"Thanks for letting me know. I'd suggest deep cleaning for the extra scrubbing.";
@@ -114,13 +117,15 @@ function qualificationPrompt(context,record,last){
  if(known.compareServices&&r.topic==='compare_services'&&missing[0]!=='serviceCode'&&!failures&&
     !missing.includes('condition')&&!missing.includes('excludedExtras'))
   return "I can price both for you. "+prompt;
+ if(r.topic&&prompt===questions.serviceCode)
+  return "Would you like a price for standard cleaning, deep cleaning or both?";
  if(!failures||!last)return prompt;
  if(missing[0]==='condition'&&prompt===last)
   return known.condition==='unclear_severity'?severityRetry:detailRetry;
- if(missing[0]==='serviceCode'&&known.compareServices)
+ if(missing[0]==='serviceCode'&&known.compareServices&&!r.topic)
   return failures===1?"I haven't selected either option. Which should I use for your quote, standard or deep?":
    "I still need the cleaning type for the quote. You can reply with just 'standard' or 'deep'.";
- if(missing[0]==='serviceCode'&&prompt===questions.serviceCode)
+ if(missing[0]==='serviceCode'&&prompt===questions.serviceCode&&!r.topic)
   return failures===1?"Standard includes routine dusting. Deep adds detail work on baseboards, doors and cabinet fronts. Which would you like to price, or should I compare both?":
    "I can price standard, deep or both. Which would you like to see?";
  if(missing[0]==='serviceAddress'&&prompt==='What city is the home in?')
@@ -131,32 +136,61 @@ function qualificationPrompt(context,record,last){
   return "I'm missing one detail. "+prompt;
  return prompt;
 }
+function qualificationPrompt(context,record,last,policy){
+ const r=record.result;
+ const answer=require('./cleaningQuoteQuestions').qualificationAnswer(r.topic,policy);
+ const prompt=nextPrompt(context,record,last);
+ if(!answer)return prompt;
+ // Keep the actual authorization prompt intact as the final line. A topic
+ // never supplies a price, choice, reply body or permission to proceed.
+ return answer+'\n'+prompt;
+}
+
+// A single turn can ask a question AND correct details. Older agents did not
+// distinguish actual requests from hypothetical alternatives. Never let those
+// alternatives mutate a delivered quote or select a service by implication.
+function turnFacts(proposal,message,{awaitingQuote,qualifying,choosing}){
+ if(!sameMessage(proposal,message)||!Array.isArray(proposal.fields)||proposal.fields.length>40)return proposal;
+ const question=proposal.intent==='question';
+ const compare=question&&proposal.question_topic==='compare_services';
+ const choosingByAffirmation=choosing&&/^(yes|no)[.!?]*$/i.test(message.body.trim());
+ const fields=proposal.fields.filter(item=>{
+  if(!item)return true; // validator will report the malformed field
+  const real=item.use==='fact'||item.use==='correction';
+  if(item.use==='hypothetical')return false;
+  if(item.use!==undefined&&!real)return true; // fail validation, never treat as real
+  if(question&&['initialDeepDecision','initialDeepRecommended','excludedExtras'].includes(item.field))return false;
+  if(['serviceCode','ongoingServiceCode'].includes(item.field)){
+   if(compare||choosingByAffirmation||question&&!real)return false;
+   if(choosing&&(proposal.conditional!==false||!['question','information'].includes(proposal.intent)))return false;
+  }
+  if(question&&!real&&(awaitingQuote||qualifying)&&[...recurring.fields,'frequencyCode','extras','linenBedCount',...Object.values(extraRules.counts)].includes(item.field))return false;
+  return true;
+ });
+ return {...proposal,fields};
+}
 function createInterpretation({db,operations,pricingRepository}){
  const action=async(s,name,p={})=>{const {data,error}=await db.rpc('cleaning_interpretation_action',{p_salon:s.salonId,p_conversation:s.conversationId,p_generation:s.generation,p_action:name,p_payload:p});if(error)throw fail(/CLEANING_[A-Z_]+/.exec(error.message||'')?.[0]||'CLEANING_INTERPRETATION_UNAVAILABLE',409);return data;};
- return {action,async ingest(s,proposal,awaitingQuote=false,qualification=null){
+ return {action,async coverageAnswer(s){
+  const version=await pricingRepository.action(s.salonId,'active');
+  return require('./cleaningQuoteQuestions').qualificationAnswer('coverage',version?.policy);
+ },async ingest(s,proposal,awaitingQuote=false,qualification=null){
   const c=await operations.context(s);if(!c.message)return null;
   const existing=await action(s,'get');if(existing)return existing;
   const state=await pricingRepository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});
-  // While a delivered quote is pending, a hypothetical comparison must
-  // not overwrite serviceCode, quantities, or the initial upgrade decision.
-  const question=proposal?.intent==='question'&&sameMessage(proposal,c.message)&&
-   typeof proposal.intent_evidence==='string'&&proposal.intent_evidence.trim()&&c.message.body.includes(proposal.intent_evidence)&&
-   Array.isArray(proposal.fields)&&proposal.fields.length<=40;
-  const inquiry=question&&awaitingQuote&&
-   proposal.fields.every(f=>['serviceCode',...recurring.fields,'frequencyCode','extras','linenBedCount',...Object.values(extraRules.counts)].includes(f?.field));
-  const compare=qualification!=null&&question&&!awaitingQuote&&proposal.question_topic==='compare_services';
-  // A request for both prices cannot also choose a service. Keep actual
-  // household facts (including condition, city and counts) from the same SMS.
-  const noChoice=(state.input.compareServices||qualification?.[0]==='serviceCode')&&Array.isArray(proposal?.fields)&&proposal.fields.length<=40&&
-   (proposal.intent!=='information'||proposal.conditional!==false||/^(yes|no)[.!?]*$/i.test(c.message.body.trim()));
-  const candidate=inquiry?{...proposal,fields:[]}:compare||noChoice?{...proposal,fields:proposal.fields.filter(f=>
-   !['serviceCode','initialDeepDecision','initialDeepRecommended','ongoingServiceCode'].includes(f?.field))}:proposal;
-  const result=validateInterpretation(candidate,c.message,state.input,c.question);
+  const candidate=turnFacts(proposal,c.message,{awaitingQuote,qualifying:qualification!=null,
+   choosing:state.input.compareServices||qualification?.[0]==='serviceCode'});
+  // Only a server-generated, successfully delivered current plan supplies
+  // context. The first line may explain a policy; the last asks the question.
+  const prompt=qualification!=null?c.question?.split('\n').at(-1):c.question;
+  const result=validateInterpretation(candidate,c.message,state.input,prompt);
   if(result.intent==='question'&&topics.includes(proposal?.question_topic))result.topic=proposal.question_topic;
+  const compare=qualification!=null&&!awaitingQuote&&result.topic==='compare_services';
   // Rephrasing the same unanswered field must not reset the durable retry limit.
-  result.question_hash=hash(qualification?.length?['qualification',qualification[0]]:c.question||'');
+  const answeredTopic=result.topic&&result.topic!=='other'&&!result.issues.length?result.topic:null;
+  result.question_hash=hash(qualification?.length?['qualification',qualification[0],answeredTopic]:c.question||'');
   const input=['change_booking','owner_review'].includes(result.intent)?state.input:mergeScopeInput(state.input,result.patch);
-  if(compare&&result.topic==='compare_services')input.compareServices=true;
+  if(compare)input.compareServices=true;
   const selected=result.patch.serviceCode||result.patch.initialDeepRecommended&&candidate?.fields?.some(f=>
    f?.field==='serviceCode'&&f.certainty==='clear'&&f.value_json==='"deep"');
   if(state.input.compareServices&&selected&&input!==state.input&&!result.issues.length)delete input.compareServices;
@@ -179,7 +213,8 @@ function approvalDecision(record,presentation){
 const schema={type:'object',additionalProperties:false,properties:{
  message_text:{type:'string',description:'Exact latest inbound customer message, never the agent prompt or earlier message. Empty for initial BACKEND_FORM_EVENT.'},
  fields:{type:'array',items:{type:'object',additionalProperties:false,properties:{field:{type:'string',enum:FIELDS},value_json:{type:'string',description:'JSON encoded normalized value. For condition, use '+CONDITIONS.join(', ')+'. For unknown facts use null. Never invent missing facts.'},evidence:{type:'string',description:'Exact contiguous supporting span in message_text, including qualifications/negations.'},certainty:{type:'string',enum:['clear','ambiguous']},contextual:{type:'boolean',description:'True when this answer depends on a preceding question, such as yes; only use the latest delivered question.'}},required:['field','value_json','evidence','certainty','contextual']}},
- question_topic:{type:'string',enum:topics,description:'When the customer asks a question about a pending quote, classify its subject. Use compare_services for cost or scope differences between deep and standard. Never infer a switch or decision from a question.'},
+ question_topic:{type:'string',enum:topics,description:'At ANY stage, use question intent and classify the question, including indirect requests. compare_services requests both prices; service_scope asks about included work. Also supply independently stated facts and corrections. Never infer a switch or decision from a question.'},
  intent:{type:'string',enum:INTENTS},intent_evidence:{type:'string',description:'Exact supporting span in current message. Interpret in the latest delivered question context, including negation, conditions and corrections.'},
  conditional:{type:'boolean',description:'True when acceptance depends on a new condition, unresolved fact or different terms.'},slot_id:{type:'string',description:'One actual backend offered slot ID resolved unambiguously from current options; empty when unclear or not applicable.'}},required:['message_text','fields','intent','intent_evidence','conditional','slot_id']};
+schema.properties.fields.items.properties.use={type:'string',enum:FIELD_USES,description:'A real answer or request, a correction to a saved fact, or an alternative only being considered. Supply even when intent is question.'};
 module.exports={CONDITIONS,FIELDS,INTENTS,valid,validateInterpretation,clarification,qualificationPrompt,createInterpretation,approvalDecision,schema};

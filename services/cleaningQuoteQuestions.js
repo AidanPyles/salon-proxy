@@ -4,7 +4,31 @@ const {moneyLabel:money,paymentLabel}=require('./cleaningCustomerCopy');
 const {QUESTION,quoteMessage}=require('./cleaningQuoteMessage');
 const {fields,frequencies}=require('./cleaningRecurring');
 const {evaluateVisit}=require('./cleaningBusinessRules');
-const topics=['compare_services','service_scope','price_breakdown','recurring_rate','payment','validity','other'];
+const topics=['compare_services','service_scope','price_breakdown','recurring_rate','payment','validity','coverage','other'];
+// A model chooses a topic, never a policy, amount or customer-facing claim.
+// Use the active policy before issue and the saved terms after issue.
+function qualificationAnswer(topic,policy){
+ if(!topic||!policy)return '';
+ switch(topic){
+  case 'service_scope':
+   return 'Standard covers surface dusting, floors, bathrooms and kitchen surfaces. Deep adds detail work on baseboards, doors and cabinet fronts, plus extra scrubbing.';
+  case 'payment':
+   return policy.rules?.payments==='manual_stripe_invoice_after_completion'
+    ?'We send a Stripe invoice after cleaning is confirmed complete. Payment is due that day.':'';
+  case 'coverage':
+   return policy.coverage?.boundariesConfirmed?'We serve homes with these California mailing cities: '+policy.coverage.cities.join(', ')+'.':'';
+  case 'validity':
+   return policy.quoteValidityMinutes===10080?"Quotes are valid for seven days. They don't reserve an appointment.":'';
+  case 'price_breakdown':
+   return 'The flat price depends on the cleaning type, home size, extra bathrooms and selected extras. Bedrooms have no separate fee.';
+  case 'recurring_rate':{
+   const rates=policy.discounts?.filter(d=>d.serviceCodes.includes('standard')&&d.startsAfterCompletedVisits===1&&!d.includeExtras);
+   return rates?.length?'After the first completed visit, standard cleaning discounts are '+rates.map(d=>d.basisPoints/100+'% '+frequencies[d.code]).join(', ')+'. Extras stay full price.':'';
+  }
+  case 'other':return "I'm not sure which detail you mean. I can explain the services, prices or payment.";
+  default:return ''; // Price comparisons use the two calculated offers.
+ }
+}
 // A first-visit comparison is information only. No quote ID, price agreement,
 // change to recurring service, or booking authority is created by this result.
 function compareFirstVisit(policy,input,context){
@@ -54,10 +78,12 @@ async function answerQuestion(s,q,record,interpretation){
  if(topic==='compare_services'||(!topic&&o&&o.service!==t.inputs.serviceCode)){
   answer=comparison(q,await interpretation.action(s,'question_policy',{quote_id:q.id}));
   if(!answer)answer="I can't verify a comparable price for the other service. Your original quote hasn't changed.";
+ }else if(topic==='coverage'){
+  answer=await interpretation.coverageAnswer(s);
  }else if(topic==='service_scope'){
   answer='Your '+t.inputs.serviceCode+' cleaning includes '+t.service_scope.join('.\n')+'.';
  }else if(topic==='recurring_rate'){
-  answer=o?'Your '+o.service+' cleaning '+frequencies[t.recurring_plan.frequency]+' is '+money(o.eligible_amount_cents)+
+  answer=o?'Your first '+t.inputs.serviceCode+' cleaning is '+money(t.amount_cents)+'. After that, '+o.service+' cleaning '+frequencies[t.recurring_plan.frequency]+' is '+money(o.eligible_amount_cents)+
    (o.discount_bps&&!o.discount_eligible?' once the required visit history is verified. Until then it is '+money(o.amount_cents):'')+'. Extras are never discounted. Each visit needs separate approval.':'This quote is for one visit only.';
  }else if(topic==='validity')answer='This quote is valid for seven days from issue. No appointment is reserved.';
  else if(topic==='payment')answer=paymentLabel(t).trim();
@@ -65,4 +91,4 @@ async function answerQuestion(s,q,record,interpretation){
  if(!answer)answer="I can explain the cleaning, compare prices or go over payment. Please tell me which part you mean. Your quote hasn't changed.";
  return answer+'\n'+QUESTION;
 }
-module.exports={topics,comparison,answerQuestion,qualificationComparison};
+module.exports={topics,comparison,answerQuestion,qualificationComparison,qualificationAnswer};
