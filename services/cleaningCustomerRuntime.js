@@ -116,8 +116,8 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
   const context=await ctx(s);
   let explanation;
-  if(result.operating_mode==='waitlist'&&interpreted){
-   const topic=interpreted.result.topic;
+  if(result.operating_mode==='waitlist'&&interpretation){
+   const topic=interpreted?.result.topic;
    if(name==='get_lead_context'&&result.status==='ready'&&result.missing_fields.length){
     const policy=topic?(await repository.action(s.salonId,'active'))?.policy:null;
     result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question,policy);

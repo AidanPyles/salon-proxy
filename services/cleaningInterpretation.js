@@ -19,7 +19,10 @@ const sameMessage=(proposal,message)=>typeof proposal?.message_text==='string'&&
 const severityAck="Thanks for pointing that out. "+questions.conditionSeverity;
 const severityRetry="Would regular scrubbing take care of it, or does it need specialized removal?";
 const detailRetry="What needs extra attention, and how widespread is it?";
-const conditionPrompts=[questions.condition,questions.conditionDetail,questions.conditionSeverity,severityAck,severityRetry,detailRetry];
+const guideIntro="Standard covers dusting, floors, bathrooms and kitchen surfaces. Deep adds detail work on baseboards, doors and cabinet fronts, plus extra scrubbing.";
+const guideCondition="Is it mostly routine cleaning, or are there areas that need extra scrubbing?";
+const guideChoice="Would you like a quote for standard, deep or both?";
+const conditionPrompts=[guideCondition,questions.condition,questions.conditionDetail,questions.conditionSeverity,severityAck,severityRetry,detailRetry];
 function valid(field,v){
  if(ADDRESS_FIELDS[field])return field==='addressUnit'&&v===null||typeof v==='string'&&v.trim().length>0&&v.length<=160;
  if(v===null)return true; // Explicit uncertainty invalidates an obsolete answer.
@@ -137,13 +140,38 @@ function nextPrompt(context,record,last){
  return prompt;
 }
 function qualificationPrompt(context,record,last,policy){
- const r=record.result;
- const answer=require('./cleaningQuoteQuestions').qualificationAnswer(r.topic,policy);
- const prompt=nextPrompt(context,record,last);
+ const known=context.known_answers,missing=context.missing_fields;
+ const r=record?.result;
+ const answer=require('./cleaningQuoteQuestions').qualificationAnswer(r?.topic,policy);
+ let prompt=record?nextPrompt(context,record,last):context.clarification_question;
+ // The native form retains this choice separately from the nullable priced
+ // service. It never becomes a line item or an authorization to select one.
+ const guided=known.serviceCodeRaw==='Help me choose'&&!known.serviceCode&&!r?.issues.length;
+ if(guided&&known.compareServices&&r?.patch.condition==='ordinary'&&
+    ['serviceCode','serviceAddress'].includes(missing[0])){
+  // Preserve the engine's comparison (or the missing coverage question)
+  // when both prices and the condition arrive together.
+  prompt="I'd suggest standard cleaning for everyday dust and dirt. "+prompt;
+ }else if(guided&&!known.compareServices&&missing[0]==='serviceCode'){
+  if(!record){
+   prompt=guideIntro+'\n'+(known.condition?guidedRecommendation(known.condition):guideCondition);
+  }else if(!known.condition){
+   prompt=r.topic?guideCondition:questions.conditionDetail;
+   if(prompt===last)prompt=detailRetry;
+  }else if(r.patch.condition||!record.failures){
+   prompt=guidedRecommendation(known.condition);
+  }
+ }
  if(!answer)return prompt;
  // Keep the actual authorization prompt intact as the final line. A topic
  // never supplies a price, choice, reply body or permission to proceed.
  return answer+'\n'+prompt;
+}
+
+function guidedRecommendation(condition){
+ if(condition==='ordinary')return "I'd suggest standard cleaning. It covers everyday dusting and dirt, so you may not need the extra detail work. "+guideChoice;
+ if(condition==='supported_buildup')return "I'd suggest deep cleaning. It includes extra scrubbing for kitchen grease and bathroom buildup. "+guideChoice;
+ return questions.conditionSeverity;
 }
 
 // A single turn can ask a question AND correct details. Older agents did not
