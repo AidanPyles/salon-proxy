@@ -50,6 +50,18 @@ app.use(createCleaningPricingRouter({supabase,service:cleaningPricing,databasePr
 // No setting or environment flag can expose an unbound/sans-auth booking tool.
 // A separately reviewed signed session/evidence/provider binding is required.
 const cleaningConnections=require('./services/cleaningConnections').createCleaningConnections({supabase,twilioClient,recordDiagnostic:event=>console.error(JSON.stringify(event))});
+// Independent of customer dispatch, Retell budgets, handling mode and booking permissions.
+if(controlledSalonSet.has(cleaningConnections.salon)&&process.env.CLEANING_SENDER){
+  const account=process.env.TWILIO_ACCOUNT_SID;
+  const alerts=require('./services/cleaningOwnerAlerts').createOwnerAlerts({
+    db:supabase,client:twilioClient,salon:cleaningConnections.salon,account,
+    sender:process.env.CLEANING_SENDER,publicBaseUrl:PUBLIC_BASE_URL,
+    recordDiagnostic:event=>console.error(JSON.stringify(event))
+  });
+  app.post('/cleaning-owner-status',createSecurity({supabase,authToken:process.env.TWILIO_AUTH_TOKEN,
+    accountSid:account,publicBaseUrl:PUBLIC_BASE_URL}).signature,alerts.callback);
+  setInterval(alerts.tick,5000).unref();
+}
 const staffRepository=cleaningConnections.staffRepository,staffNotifications=cleaningConnections.staffNotifications,cleaningCustomerRuntime=cleaningConnections.customerRuntime;
 app.use('/internal/cleaning',cleaningConnections.router);
 app.use(require('./routes/cleaningWaitlist').createWaitlistRouter({supabase,repository:cleaningConnections.waitlistRepository,enabledSalonIds:(process.env.CLEANING_SETTINGS_SALON_IDS||'').split(',').filter(Boolean)}));
