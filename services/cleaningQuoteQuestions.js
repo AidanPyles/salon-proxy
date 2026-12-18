@@ -5,19 +5,37 @@ const {QUESTION,quoteMessage}=require('./cleaningQuoteMessage');
 const {fields,frequencies}=require('./cleaningRecurring');
 const {evaluateVisit}=require('./cleaningBusinessRules');
 const topics=['compare_services','service_scope','price_breakdown','recurring_rate','payment','validity','other'];
+// A first-visit comparison is information only. No quote ID, price agreement,
+// change to recurring service, or booking authority is created by this result.
+function compareFirstVisit(policy,input,context){
+ const visit={...input};
+ for(const field of [...fields,'deepDecisionMessage','compareServices'])delete visit[field];
+ const standard=evaluateVisit(policy,{...visit,serviceCode:'standard'},context);
+ const deep=evaluateVisit(policy,{...visit,serviceCode:'deep'},context);
+ return {standard,deep};
+}
+function qualificationComparison(policy,input,context){
+ if(context.operatingMode!=='waitlist'||!input.compareServices)throw require('./cleaningPricing').fail('CLEANING_COMPARISON_UNAVAILABLE',409);
+ const {standard,deep}=compareFirstVisit(policy,input,context);
+ for(const result of [standard,deep])if(result.status==='owner_review')return result;
+ for(const result of [standard,deep])if(result.status!=='quoted')return result;
+ const extras=standard.breakdown.extras.length?' including the same extras':'';
+ const detail=input.condition==='supported_buildup'?' For the extra scrubbing you mentioned, I recommend deep cleaning.':'';
+ return {status:'missing_information',missing_fields:['serviceCode'],
+  clarification_question:'For the first visit'+extras+', standard cleaning is '+money(standard.amount_cents)+
+   ' and deep cleaning is '+money(deep.amount_cents)+'. Both include dusting accessible surfaces. Deep adds detailed cleaning of baseboards, doors and cabinet fronts.'+
+   detail+' Which would you like for your full quote?'};
+}
 function comparison(q,version){
  const t=q.terms;
  if(!version||version.id!==q.version_id||version.policy.schema!==2||!t.quote_only)return null;
- const i=structuredClone(t.inputs);
  // Compare just the first visit. Keep the first-visit quantities, bathroom
  // allowance, coverage, and eligibility as they were when this quote was issued.
- for(const field of [...fields,'deepDecisionMessage'])delete i[field];
  const context={operatingMode:'waitlist',coverageVerified:true,
   completedVisits:t.discount_evidence?.completed_visits??t.recurring_plan?.ongoing.verified_completed_visits};
- const visit=serviceCode=>evaluateVisit(version.policy,{...i,serviceCode},context);
- const standard=visit('standard'),deep=visit('deep');
+ const {standard,deep}=compareFirstVisit(version.policy,t.inputs,context);
  if(standard.status!=='quoted'||deep.status!=='quoted'||
-    (i.serviceCode==='deep'?deep:standard).amount_cents!==t.amount_cents)return null;
+    (t.inputs.serviceCode==='deep'?deep:standard).amount_cents!==t.amount_cents)return null;
  const diff=deep.amount_cents-standard.amount_cents;
  const extra=t.breakdown.extras.filter(e=>(e.quantity??1)>0);
  const ovens=extra.length===1&&extra[0].code==='inside_oven'?extra[0].quantity:0;
@@ -47,4 +65,4 @@ async function answerQuestion(s,q,record,interpretation){
  if(!answer)answer="I can explain the cleaning, compare prices or go over payment. Please tell me which part you mean. Your quote hasn't changed.";
  return answer+'\n'+QUESTION;
 }
-module.exports={topics,comparison,answerQuestion};
+module.exports={topics,comparison,answerQuestion,qualificationComparison};

@@ -23,7 +23,8 @@ function createCleaningQuoteTools({repository,pricing,authorize,leadContext,evid
   }
   if(name==='get_lead_context'){const lead=await leadContext(s),active=await repository.action(s.salonId,'active');let state;try{state=await action(s,'scope_get');}catch(e){if(e.code!=='CLEANING_SCOPE_REQUIRED')throw e;state=await action(s,'scope',{input:active?.policy?.schema===2?require('./cleaningBusinessRules').leadInputs(lead):lead.quoteInputs});}
    if(active?.policy?.schema===2){
-    const result=require('./cleaningBusinessRules').evaluate(active.policy,state.input,{mode:'preview',completedVisits:0,operatingMode:await operatingMode()});
+    const result=state.input.compareServices?await pricing.compare(s.salonId,{conversationId:s.conversationId,input:state.input,version:active}):
+     require('./cleaningBusinessRules').evaluate(active.policy,state.input,{mode:'preview',completedVisits:0,operatingMode:await operatingMode()});
     return {status:result.status==='owner_review'?'owner_review':'ready',reason:result.reason,scope_revision:state.revision,known_answers:{...lead.answers,...state.input},ranges:lead.ranges??{},missing_fields:result.missing_fields||[],clarification_question:result.clarification_question||''};
    }
    const missing=['serviceCode','sizeSqFt','extras','frequencyCode'].filter(k=>state.input[k]==null||state.input[k]==='');const labels={serviceCode:'Which cleaning service do you need?',sizeSqFt:'What\'s the home\'s exact square footage? I need a number rather than a range to price it accurately.',extras:'Would you like any extras? You can say none.',frequencyCode:'How often would you like cleaning?'};

@@ -52,9 +52,15 @@ function createPricingService({repository,allowProductionActivation=false,allowS
    if(v.policy.schema===2&&(!v.policy.scheduling.availabilityConfirmed||!v.policy.scheduling.startDate||!v.policy.scheduling.durationsReviewed||!v.policy.scheduling.breaksConfirmed||!v.policy.coverage.boundariesConfirmed||v.policy.tax.status==='owner_review'))throw fail('CLEANING_BUSINESS_REVIEW_REQUIRED',409);
    return repository.action(salon,'activate',{version_id:v.id,expected_active:b.expected_active??null},actor);
   }throw fail('CLEANING_INVALID_ACTION');
+ },async compare(salon,{conversationId,input,version}){
+  if(!version||version.policy.schema!==2||version.policy.synthetic&&!allowSynthetic)return {status:'owner_review',reason:'pricing_unconfigured'};
+  validatePolicy(version.policy);
+  const context=await quoteContext(salon,{conversationId,input,policy:version.policy});
+  return require('./cleaningQuoteQuestions').qualificationComparison(version.policy,input,context);
  },async quote(salon,{conversationId,requestId,input,expectedScopeRevision}){
   const state=await repository.action(salon,'scope_get',{conversation_id:conversationId});
   if(hash(state.input)!==hash(input)||state.revision!==expectedScopeRevision)throw fail('CLEANING_STALE_SCOPE',409);
+  if(input.compareServices)return this.compare(salon,{conversationId,input,version:await repository.action(salon,'active')});
   const prior=await repository.action(salon,'quote_lookup',{conversation_id:conversationId,request_id:requestId,input_hash:hash(input)});if(prior){if(Date.parse(prior.expires_at)<=Date.now())return {status:'quote_expired'};if(prior.scope_revision!==state.revision||!['issued','accepted'].includes(prior.status))return {status:'stale_quote'};return prior;}
   const v=await repository.action(salon,'active');if(!v||v.policy.synthetic&&!allowSynthetic)return {status:'pricing_unconfigured'};
   const context=v.policy.schema===2&&quoteContext?await quoteContext(salon,{conversationId,input,policy:v.policy}):{};

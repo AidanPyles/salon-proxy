@@ -38,12 +38,15 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   if(interpretation&&['get_lead_context','check_cleaning_availability','record_cleaning_approval','update_cleaning_scope'].includes(name)){
    // Initialize saved form facts before applying semantic patches. The initial
    // form event is not a customer SMS and cannot authorize any action.
-   await services.execute('get_lead_context',input);
+   const before=await services.execute('get_lead_context',input);
    await operations.action(s,'begin_visit',{generation:s.generation});
    try{
-    const pending=input.interpretation?.intent==='question'&&waitlistRepository&&await operatingMode()==='waitlist'
+    const inWaitlist=await operatingMode()==='waitlist';
+    const pending=input.interpretation?.intent==='question'&&waitlistRepository&&inWaitlist
      ?await waitlistRepository.action(s.salonId,'ai_state',{conversation_id:s.conversationId,generation:s.generation}):null;
-    interpreted=await interpretation.ingest(s,input.interpretation,pending?.stage==='quote_interest'&&pending.quote_interest==='pending');
+    const qualifying=name==='get_lead_context'&&inWaitlist;
+    interpreted=await interpretation.ingest(s,input.interpretation,pending?.stage==='quote_interest'&&pending.quote_interest==='pending',
+     qualifying?before.missing_fields:null);
    }catch(error){
     if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
     const c=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'CUSTOMER_REQUEST',operation:c.message?.id||c.turn_id});
@@ -59,11 +62,11 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
   }
   // Resolve the actual customer message, not an LLM assertion or transcript.
   if(name==='get_lead_context'){
-   await services.execute(name,input);
+   if(!interpretation)await services.execute(name,input);
    const current=await ctx(s);
    if(current.owner_change_requested){const result={status:'owner_review',reason:'existing_booking_change',missing_fields:[],clarification_question:'Our team has your change request. Your current booking stays unchanged until we confirm the update.'};await operations.savePlan(s,{body:result.clarification_question});return result;}
    // The durable RPC interprets only this authorized turn's actual inbound text.
-   await operations.action(s,'begin_visit',{generation:s.generation});
+   if(!interpretation)await operations.action(s,'begin_visit',{generation:s.generation});
    try{if(!interpretation)await collectAddress(s);}catch(error){
     if(error.code!=='CLEANING_BOOKING_SCOPE_LOCKED')throw error;
     const context=await ctx(s),review=await operations.record(s,{kind:'owner_review',code:'REVIEW_REQUIRED',operation:context.turn_id});
@@ -101,13 +104,19 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    if(last===questions.condition||last===questions.conditionDetail)result.clarification_question=questions.conditionDetail;
   }
   if(interpretation&&name==='get_lead_context'&&interpreted){
-   result.missing_fields=[...new Set([...(result.missing_fields||[]),...interpreted.result.pending])];
+   // During comparison the pricing engine supplies the service-choice prompt
+   // after any missing inputs. A stale pending service field must not replace it.
+   const pending=result.known_answers?.compareServices?interpreted.result.pending.filter(k=>k!=='serviceCode'):interpreted.result.pending;
+   result.missing_fields=[...new Set([...(result.missing_fields||[]),...pending])];
    if(interpreted.result.issues.length&&!result.missing_fields.length)result.missing_fields=['interpretation'];
-   result.clarification_question=require('./cleaningInterpretation').clarification(interpreted.result,result.missing_fields,result.known_answers,await operatingMode())||result.clarification_question||'Could you clarify that last detail before I calculate the price?';
+   result.clarification_question=require('./cleaningInterpretation').clarification({...interpreted.result,pending},result.missing_fields,result.known_answers,await operatingMode())||result.clarification_question||'Could you clarify that last detail before I calculate the price?';
   }
   result.operating_mode=await operatingMode();
   if(result.status==='uncertain')await operations.record(s,{kind:'booking_uncertain',code:'OUTCOME_UNCERTAIN',operation:input.approval_id||input.quote_id});
   const context=await ctx(s);
+  if(name==='get_lead_context'&&result.operating_mode==='waitlist'&&interpreted&&result.status==='ready'&&result.missing_fields.length){
+   result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question);
+  }
   let prior=await operations.getPlan(s,context.turn_id)||{};
   if(name==='record_cleaning_approval'&&result.status==='not_verified'){
    const p=await createApprovalEvidenceRepository(supabase).action(s,'read',{quote_id:input.quote_id});prior={slotIds:p.presentation.slots.map(v=>v.id)};
