@@ -33,7 +33,17 @@ function createRetellTransport({apiKey,enabled=false,fetcher=fetch,maxRequests=0
   if(!enabled||!apiKey||!Number.isSafeInteger(maxRequests)||used>=maxRequests)throw Error('INBOX_CHAT_DISABLED');
   used++;
   const r=await diagnostics.fetch('https://api.retellai.com'+path,{method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});
-  if(!r.ok)throw Object.assign(Error('INBOX_RETELL_UNCERTAIN'),{status:r.status});return r.json(); // deliberately no retry; never copy provider body
+  if(!r.ok){
+   // Only this explicit pre-processing refusal can get a new reservation.
+   // Never retain the response body or retry an ambiguous HTTP/transport error.
+   if(path==='/create-chat-completion'&&r.status===503){
+    const detail=await r.json().catch(()=>null);
+    if(detail?.message==='Chat messages are still being stored, please retry')
+     throw Object.assign(Error('INBOX_RETELL_STORAGE_BUSY'),{code:'INBOX_RETELL_STORAGE_BUSY',status:503});
+   }
+   throw Object.assign(Error('INBOX_RETELL_UNCERTAIN'),{status:r.status});
+  }
+  return r.json();
  };
  return {mode:'external',createChat:async body=>{const version=Number(body.agent_version);if(!Number.isSafeInteger(version)||version<0)throw Error('INBOX_AGENT_VERSION_REQUIRED');return diagnostics.run('create',()=>post('/create-chat',{...body,agent_version:version}));},createChatCompletion:body=>diagnostics.run('complete',()=>post('/create-chat-completion',body))};
 }

@@ -6,6 +6,7 @@ const {createRepository}=require('../messaging/controlledMessaging');
 const {createPricingSessionAuthorizer,createCleaningQuoteTools}=require('./cleaningQuoteTools');
 const {createCustomerApprovalEvidence,createApprovalEvidenceRepository,renderPresentation}=require('./cleaningApprovalEvidence');
 const {createCleaningOperations}=require('./cleaningOperations');
+const {policyReply,flagUnknown}=require('./cleaningQuoteQuestions');
 const {responsePlan}=require('./cleaningResponsePlan');
 const {appointmentLabel,durationLabel,moneyLabel,paymentLabel}=require('./cleaningCustomerCopy');
 const {formatAddress}=require('./cleaningAddress');
@@ -120,12 +121,15 @@ function createCleaningCustomerRuntime({supabase,enabled=false,leadContext,servi
    const topic=interpreted?.result.topic;
    if(name==='get_lead_context'&&result.status==='ready'&&result.missing_fields.length){
     const policy=topic?(await repository.action(s.salonId,'active'))?.policy:null;
-    result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question,policy);
+    const reply=policyReply(interpreted?.result,policy,{skip:['compare_services'],resume:result.clarification_question});
+    await flagUnknown(s,interpreted,operations,reply);
+    result.clarification_question=require('./cleaningInterpretation').qualificationPrompt(result,interpreted,context.question,policy,reply);
    }
-   if(name==='calculate_cleaning_quote'&&result.status==='quoted'&&['service_scope','coverage','other'].includes(topic)){
+   if(name==='calculate_cleaning_quote'&&result.status==='quoted'&&topic){
     // The quote itself already includes price, recurrence, invoice and validity.
     const version=await repository.action(s.salonId,'active');
-    if(version?.id===result.pricing_version)explanation=require('./cleaningQuoteQuestions').qualificationAnswer(topic,version.policy);
+    if(version?.id===result.pricing_version)explanation=await flagUnknown(s,interpreted,operations,
+     policyReply(interpreted.result,version.policy,{skip:['compare_services','price_breakdown','recurring_rate','payment','validity']}));
    }
   }
   let prior=await operations.getPlan(s,context.turn_id)||{};

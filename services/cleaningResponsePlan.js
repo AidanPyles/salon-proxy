@@ -1,7 +1,7 @@
 // Backend-owned plans are persisted against the current turn before outbox finish.
 // Shared by the customer runtime and the tested phone launcher.
 function responsePlan(name,r,input,prior={},label=x=>x){
- if(r.status==='waitlist')return {body:label(r.clarification_question),waitlist:true};
+ if(r.status==='waitlist')return {body:label(r.clarification_question),waitlist:r.outcome!=='policy_answer'};
  if(name==='request_owner_review'&&r.review_id)return {body:label('Our team has your request. Your appointment isn\'t confirmed yet.')};
  if(r.status==='confirmed'&&r.appointment_id)return {body:label('Booking confirmed.')};
  if(['uncertain','conflict','unavailable','owner_review','pricing_unconfigured','missing_information'].includes(r.status)){

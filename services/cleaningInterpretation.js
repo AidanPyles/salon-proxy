@@ -22,7 +22,8 @@ const detailRetry="What needs extra attention, and how widespread is it?";
 const guideIntro="Standard covers dusting, floors, bathrooms and kitchen surfaces. Deep adds detail work on baseboards, doors and cabinet fronts, plus extra scrubbing.";
 const guideCondition="Is it mostly routine cleaning, or are there areas that need extra scrubbing?";
 const guideChoice="Would you like a quote for standard, deep or both?";
-const conditionPrompts=[guideCondition,questions.condition,questions.conditionDetail,questions.conditionSeverity,severityAck,severityRetry,detailRetry];
+const resumeCondition="When you're ready, tell me a bit about the home's condition.";
+const conditionPrompts=[resumeCondition,guideCondition,questions.condition,questions.conditionDetail,questions.conditionSeverity,severityAck,severityRetry,detailRetry];
 function valid(field,v){
  if(ADDRESS_FIELDS[field])return field==='addressUnit'&&v===null||typeof v==='string'&&v.trim().length>0&&v.length<=160;
  if(v===null)return true; // Explicit uncertainty invalidates an obsolete answer.
@@ -86,7 +87,7 @@ function validateInterpretation(proposal,message,prior,question){
  if(!['information','unclear'].includes(intent)&&(typeof proposal.intent_evidence!=='string'||!proposal.intent_evidence.trim()||!message.body.includes(proposal.intent_evidence))){issues.push('ungrounded_intent');intent='unclear';}
  // Preserve other answers when the customer has not clarified the condition.
  if(askingCondition&&(prior.condition==null||prior.condition==='unclear_severity')&&patch.condition==null&&
-    ['information','unclear','question'].includes(intent)&&!pending.includes('condition'))pending.push('condition');
+    ['information','unclear'].includes(intent)&&!pending.includes('condition'))pending.push('condition');
  recurring.qualify({patch,prior,question,proposal,message,issues,pending});
  // Scope corrections and unresolved facts cannot simultaneously authorize terms.
  const changed=Object.keys(patch).some(k=>hash(prior[k]??null)!==hash(patch[k]));
@@ -139,10 +140,10 @@ function nextPrompt(context,record,last){
   return "I'm missing one detail. "+prompt;
  return prompt;
 }
-function qualificationPrompt(context,record,last,policy){
+function qualificationPrompt(context,record,last,policy,reply){
  const known=context.known_answers,missing=context.missing_fields;
  const r=record?.result;
- const answer=require('./cleaningQuoteQuestions').qualificationAnswer(r?.topic,policy);
+ const answer=reply?.body??require('./cleaningQuoteQuestions').qualificationAnswer(r?.topic,policy);
  let prompt=record?nextPrompt(context,record,last):context.clarification_question;
  // The native form retains this choice separately from the nullable priced
  // service. It never becomes a line item or an authorization to select one.
@@ -163,6 +164,11 @@ function qualificationPrompt(context,record,last,policy){
   }
  }
  if(!answer)return prompt;
+ if(missing[0]==='condition'&&!known.condition&&!r.pending.length){
+  const previous=last?.split('\n').at(-1);
+  if(previous===resumeCondition)return answer;
+  prompt=previous===guideCondition?resumeCondition:guideCondition;
+ }
  // Keep the actual authorization prompt intact as the final line. A topic
  // never supplies a price, choice, reply body or permission to proceed.
  return answer+'\n'+prompt;
@@ -199,24 +205,44 @@ function turnFacts(proposal,message,{awaitingQuote,qualifying,choosing}){
 }
 function createInterpretation({db,operations,pricingRepository}){
  const action=async(s,name,p={})=>{const {data,error}=await db.rpc('cleaning_interpretation_action',{p_salon:s.salonId,p_conversation:s.conversationId,p_generation:s.generation,p_action:name,p_payload:p});if(error)throw fail(/CLEANING_[A-Z_]+/.exec(error.message||'')?.[0]||'CLEANING_INTERPRETATION_UNAVAILABLE',409);return data;};
- return {action,async coverageAnswer(s){
+ return {action,async activePolicy(s){return (await pricingRepository.action(s.salonId,'active'))?.policy;},async coverageAnswer(s){
   const version=await pricingRepository.action(s.salonId,'active');
   return require('./cleaningQuoteQuestions').qualificationAnswer('coverage',version?.policy);
  },async ingest(s,proposal,awaitingQuote=false,qualification=null){
   const c=await operations.context(s);if(!c.message)return null;
   const existing=await action(s,'get');if(existing)return existing;
   const state=await pricingRepository.action(s.salonId,'scope_get',{conversation_id:s.conversationId});
-  const candidate=turnFacts(proposal,c.message,{awaitingQuote,qualifying:qualification!=null,
+  // The original individual SMS rows remain the only evidence for decisions.
+  // A burst may supply facts or ask questions, never grant a combined consent.
+  const message=c.ordered_text?{...c.message,body:c.ordered_text}:c.message;
+  const candidate=turnFacts(proposal,message,{awaitingQuote,qualifying:qualification!=null,
    choosing:state.input.compareServices||qualification?.[0]==='serviceCode'});
   // Only a server-generated, successfully delivered current plan supplies
   // context. The first line may explain a policy; the last asks the question.
   const prompt=qualification!=null?c.question?.split('\n').at(-1):c.question;
-  const result=validateInterpretation(candidate,c.message,state.input,prompt);
-  if(result.intent==='question'&&topics.includes(proposal?.question_topic))result.topic=proposal.question_topic;
+  const result=validateInterpretation(candidate,message,state.input,prompt);
+  if(c.ordered_text){
+   if(!sameMessage(candidate,message))throw fail('CLEANING_ORDERED_INPUT_MISMATCH',409);
+   if(['quote_accept','quote_decline','waitlist_accept','waitlist_decline','booking_approve','slot_select'].includes(result.intent))result.intent='unclear';
+   if(result.patch.initialDeepDecision||result.patch.excludedExtras)throw fail('CLEANING_SEPARATE_DECISION_REQUIRED',409);
+  }
+  if(result.intent==='question'){
+   // Legacy quote-comparison records can have no topic. Preserve their
+   // existing read-only explanation, never a change or approval.
+   if(topics.includes(proposal.question_topic))result.topic=proposal.question_topic;
+   else if(!awaitingQuote)result.topic='other';
+   if(Array.isArray(proposal.additional_topics)){
+    const more=[...new Set(proposal.additional_topics.filter(t=>topics.includes(t)&&t!==result.topic))];
+    if(more.length)result.additionalTopics=more.slice(0,2);
+   }
+  }
   const compare=qualification!=null&&!awaitingQuote&&result.topic==='compare_services';
   // Rephrasing the same unanswered field must not reset the durable retry limit.
   const answeredTopic=result.topic&&result.topic!=='other'&&!result.issues.length?result.topic:null;
-  result.question_hash=hash(qualification?.length?['qualification',qualification[0],answeredTopic]:c.question||'');
+  // A grounded policy question is its own turn, not another failed
+  // attempt to answer the same missing field. Keep unresolved loops bounded.
+  result.question_hash=hash(answeredTopic&&!result.pending.length&&answeredTopic!=='compare_services'
+   ?['answer',c.message.id]:qualification?.length?['qualification',qualification[0],answeredTopic]:c.question||'');
   const input=['change_booking','owner_review'].includes(result.intent)?state.input:mergeScopeInput(state.input,result.patch);
   if(compare)input.compareServices=true;
   const selected=result.patch.serviceCode||result.patch.initialDeepRecommended&&candidate?.fields?.some(f=>
@@ -241,6 +267,7 @@ function approvalDecision(record,presentation){
 const schema={type:'object',additionalProperties:false,properties:{
  message_text:{type:'string',description:'Exact latest inbound customer message, never the agent prompt or earlier message. Empty for initial BACKEND_FORM_EVENT.'},
  fields:{type:'array',items:{type:'object',additionalProperties:false,properties:{field:{type:'string',enum:FIELDS},value_json:{type:'string',description:'JSON encoded normalized value. For condition, use '+CONDITIONS.join(', ')+'. For unknown facts use null. Never invent missing facts.'},evidence:{type:'string',description:'Exact contiguous supporting span in message_text, including qualifications/negations.'},certainty:{type:'string',enum:['clear','ambiguous']},contextual:{type:'boolean',description:'True when this answer depends on a preceding question, such as yes; only use the latest delivered question.'}},required:['field','value_json','evidence','certainty','contextual']}},
+ additional_topics:{type:'array',items:{type:'string',enum:topics},description:'Only for compound questions. Up to two other distinct topics also asked in this message.'},
  question_topic:{type:'string',enum:topics,description:'At ANY stage, use question intent and classify the question, including indirect requests. compare_services requests both prices; service_scope asks about included work. Also supply independently stated facts and corrections. Never infer a switch or decision from a question.'},
  intent:{type:'string',enum:INTENTS},intent_evidence:{type:'string',description:'Exact supporting span in current message. Interpret in the latest delivered question context, including negation, conditions and corrections.'},
  conditional:{type:'boolean',description:'True when acceptance depends on a new condition, unresolved fact or different terms.'},slot_id:{type:'string',description:'One actual backend offered slot ID resolved unambiguously from current options; empty when unclear or not applicable.'}},required:['message_text','fields','intent','intent_evidence','conditional','slot_id']};

@@ -78,7 +78,7 @@ function createCleaningConnections({supabase,twilioClient,env=process.env,fetche
   if(error||!data)throw fail('CLEANING_READINESS_UNAVAILABLE');
   const {policy,providerAccount,sender,...safe}=data;
   if(policy)require('./cleaningPricing').validatePolicy(policy);
-  return {...safe,publishedFormContractHash:require('node:crypto').createHash('sha256').update(JSON.stringify(require('../config/clearsunday-published-form.json'))).digest('hex'),pricingHash:policy?require('./cleaningPricing').hash(policy):null,
+  return {...safe,inboxRevision:process.env.RENDER_GIT_COMMIT||null,publishedFormContractHash:require('node:crypto').createHash('sha256').update(JSON.stringify(require('../config/clearsunday-published-form.json'))).digest('hex'),pricingHash:policy?require('./cleaningPricing').hash(policy):null,
    providerAccountMatches:providerAccount===env.TWILIO_ACCOUNT_SID,senderConfigured:sender===env.CLEANING_SENDER,
    publicOriginMatches:env.PUBLIC_BASE_URL==='https://salon-proxy.onrender.com',
    runtimeEnabled,waitlistEnabled,sendsEnabled,bookingEnabled,staffEnabled,

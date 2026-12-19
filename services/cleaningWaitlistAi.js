@@ -23,6 +23,16 @@ function createWaitlistAi({repository,approval,operations,interpretation}){
    if(c.entry.stage==='waitlist_offer'||c.entry.stage==='enrolled'){
     const record=interpretation?await interpretation.read(s):null;
     const semantic=record?.message_id===message.id&&!record.escalated&&!record.result.changed&&!record.result.pending.length&&!record.result.issues.length&&!record.result.conditional?record.result.intent:null;
+    if(record?.message_id===message.id&&record.result.intent==='question'&&!record.escalated&&!record.result.changed&&
+       !record.result.issues.length&&!record.result.pending.length){
+     // Leave last_operation pointing to the original delivered invitation.
+     // This informational turn cannot replace it as evidence of consent.
+     const {policyReply,flagUnknown}=require('./cleaningQuoteQuestions');
+     const reply=policyReply(record.result,await interpretation.activePolicy(s),{resume:'Would you like to join our waitlist for opening texts?'});
+     const text=await flagUnknown(s,record,operations,reply);
+     return {status:'waitlist',quote_id:q.id,outcome:'policy_answer',clarification_question:text+
+      (c.entry.stage==='waitlist_offer'?'\nWould you like to join our waitlist for opening texts?':'')};
+    }
     const intent=interpretation?(semantic==='waitlist_accept'?'interested':semantic==='waitlist_decline'?'declined':'clarify'):waitlistIntent(message.body);
     outcome=intent==='interested'?'interested':intent==='declined'?'declined':'clarify';
     body=outcome==='interested'?"You're on our waitlist! No appointment is booked, and we can't promise when an opening will be available.":outcome==='declined'?"No problem — you aren't on the waitlist.":OFFER;
@@ -32,7 +42,7 @@ function createWaitlistAi({repository,approval,operations,interpretation}){
     if(record?.message_id===message.id&&record.result.intent==='question'&&decision.status==='not_verified'&&
        c.entry.stage==='quote_interest'&&c.entry.quote_interest==='pending'&&!record.escalated&&!record.result.changed&&
        !record.result.pending.length&&!record.result.issues.length){
-     const answer=await require('./cleaningQuoteQuestions').answerQuestion(s,q,record,interpretation);
+     const answer=await require('./cleaningQuoteQuestions').answerQuestion(s,q,record,interpretation,operations);
      return {status:'not_verified',reason:'quote_question',clarification_question:answer};
     }
     const intent=interpretation?(record?.message_id===message.id&&record.result.intent==='quote_decline'?'declined':'clarify'):quoteInterestIntent(message.body);

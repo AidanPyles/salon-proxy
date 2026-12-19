@@ -122,8 +122,10 @@ function createMockChatAdapter({ enabled = false, repository, controlRepository,
       if (!turn.claimed) return turn;
       let stage='retell_completion';
       try {
+        if(turn.input_count>1&&turn.content.length>4000)throw fail('INBOX_CHAT_BATCH_LIMIT');
         // User content is from the persisted inbound row, never a supplied transcript.
         const response = await transport.createChatCompletion({ chat_id: turn.chat_id, content: minimizeText(turn.content) },{salonId,conversationId,operation:turn.turn_id});
+        if(response?.deferred_busy===true)return {status:'deferred'};
         stage='completion_validation';
         if (!response || !Array.isArray(response.messages)) throw fail('INBOX_CHAT_INVALID_RESPONSE');
         const text = response.messages.filter(m => m.role === 'agent').map(m => {
